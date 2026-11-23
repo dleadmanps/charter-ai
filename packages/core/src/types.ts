@@ -34,6 +34,20 @@ export interface RequirementMeta {
   status: RequirementStatus;
   priority?: Priority;
   tags?: string[];
+  /** Parent topic id (TOP-xxx). */
+  topic?: string;
+}
+
+/** A parent grouping of requirements, e.g. "Desktop app". */
+export interface TopicMeta {
+  id: string;
+  title: string;
+}
+
+/** A topic a change request proposes to create when no existing one fits. */
+export interface NewTopic {
+  title: string;
+  description: string;
 }
 
 /** Something the project has explicitly decided NOT to do. */
@@ -55,6 +69,10 @@ export interface ChangeRequestMeta {
   questions?: Question[];
   /** Bumped each time the request is revised after a question. Starts at 1. */
   revision?: number;
+  /** Existing parent topic for the requirement this would become. */
+  topic?: string;
+  /** Or a new topic to create on approval, when none fits. */
+  new_topic?: NewTopic;
 }
 
 export interface Vault {
@@ -66,6 +84,7 @@ export interface Vault {
   requirements: VaultDoc<RequirementMeta>[];
   exclusions: VaultDoc<ExclusionMeta>[];
   changes: VaultDoc<ChangeRequestMeta>[];
+  topics: VaultDoc<TopicMeta>[];
 }
 
 /** One line of `trace.jsonl`: links a piece of work to the requirements it serves. */

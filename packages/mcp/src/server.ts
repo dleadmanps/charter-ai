@@ -45,7 +45,8 @@ only when an approved requirement explicitly states it. Anything else is a chang
    requirement (quote). Charter verifies the quote word for word. Never stretch a requirement to fit.
    No requirement states it? Call with just the description. \`candidates\` only help you find one to cite.
 2. in_scope: build only what the quoted text states, then call charter_link_work. Nothing beyond the quote.
-3. Anything else (not_covered, conflicts_with_exclusion): call charter_propose_change with the conflict, and
+3. Anything else (not_covered, conflicts_with_exclusion): call charter_propose_change with the conflict and its
+   parent topic (an existing topic from charter_get_scope; a new topic only when none fits), and
    show the user ONLY its \`report\` field, verbatim. No other explanation. Merge several into one table.
    A bug fix needs no change request only when it restores behaviour an approved requirement states: cite it.
 4. Wait for the decision: run \`waitCommand\` as a background command if your client wakes you when it exits
@@ -94,24 +95,36 @@ export function createServer(vaultPath?: string): McpServer {
     {
       title: "Get approved scope",
       description:
-        "Return the project's approved requirements, explicit exclusions, open change requests and PRD. Call at the start of a task.",
+        "Return the project's approved requirements grouped by topic, the topic list, explicit exclusions, open change " +
+        "requests and PRD. Call at the start of a task.",
       inputSchema: {},
     },
     () =>
-      withVault(async (vault) => ({
-        project: vault.config.name,
-        requirements: inScope(vault).map((r) => ({
+      withVault(async (vault) => {
+        const summary = (r: (typeof vault.requirements)[number]) => ({
           id: r.data.id,
           title: r.data.title,
           status: r.data.status,
           priority: r.data.priority,
+        });
+        const approved = inScope(vault);
+        const known = new Set(vault.topics.map((t) => t.data.id));
+        return {
+        project: vault.config.name,
+        topics: vault.topics.map((t) => ({
+          id: t.data.id,
+          title: t.data.title,
+          description: t.body.trim(),
+          requirements: approved.filter((r) => r.data.topic === t.data.id).map(summary),
         })),
+        unfiledRequirements: approved.filter((r) => !r.data.topic || !known.has(r.data.topic)).map(summary),
         exclusions: vault.exclusions.map((e) => ({ id: e.data.id, title: e.data.title })),
         openChangeRequests: vault.changes
           .filter((c) => c.data.status === "proposed" || c.data.status === "needs_info")
           .map((c) => ({ id: c.data.id, title: c.data.title, status: c.data.status })),
         prd: vault.prd?.body.trim(),
-      })),
+        };
+      }),
   );
 
   server.registerTool(
@@ -154,7 +167,9 @@ export function createServer(vaultPath?: string): McpServer {
     {
       title: "Propose a scope change",
       description:
-        "Record a change request for work that is outside the approved scope. The user approves or rejects it in Charter; do not build it until approved.",
+        "Record a change request for work that is outside the approved scope. The user approves or rejects it in Charter; " +
+        "do not build it until approved. Give the parent topic: an existing topic id from charter_get_scope, or, only " +
+        "when none fits, new_topic_title and new_topic_description.",
       inputSchema: {
         title: z.string().min(3).describe("Short name of the proposed change"),
         rationale: z.string().min(3).describe("What would change and why the user wants it"),
@@ -164,14 +179,21 @@ export function createServer(vaultPath?: string): McpServer {
           .string()
           .optional()
           .describe('Why it is out of scope, e.g. the `conflict` from charter_check_change ("OOS-001: Cloud sync")'),
+        topic: z.string().optional().describe("Existing parent topic id (TOP-xxx) this change belongs under"),
+        new_topic_title: z.string().optional().describe("Only when no existing topic fits: title of a new parent topic"),
+        new_topic_description: z.string().optional().describe("One line describing the new topic"),
       },
     },
-    ({ title, rationale, affects, request, conflict }) =>
+    ({ title, rationale, affects, request, conflict, topic, new_topic_title, new_topic_description }) =>
       withVault(async (vault) => {
         const cr = await proposeChange(vault, {
           title,
           rationale,
           affects,
+          topic,
+          newTopic: new_topic_title
+            ? { title: new_topic_title, description: new_topic_description?.trim() || new_topic_title }
+            : undefined,
           requestedBy: `${await identity(vault.dir)}'s assistant`,
         });
         // Publish right away so teammates (e.g. the analyst who approves) see it.

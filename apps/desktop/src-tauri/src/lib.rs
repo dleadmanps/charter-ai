@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 const VAULT_DIR: &str = ".charter";
-const DOC_FOLDERS: [&str; 3] = ["requirements", "exclusions", "changes"];
+const DOC_FOLDERS: [&str; 4] = ["requirements", "exclusions", "changes", "topics"];
 const ALLOWED_EXTENSIONS: [&str; 3] = ["md", "yaml", "jsonl"];
 
 #[derive(Serialize)]
@@ -105,13 +105,13 @@ fn write_vault_file(dir: String, rel: String, content: String, create_new: bool)
   file.write_all(content.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Delete one entry (requirement, exclusion or change request). The PRD, BRD,
+/// Delete one entry (requirement, exclusion, change request or topic). The PRD, BRD,
 /// config and trace log can never be removed this way.
 #[tauri::command]
 fn remove_vault_file(dir: String, rel: String) -> Result<(), String> {
   let folder = rel.split('/').next().unwrap_or("");
   if !DOC_FOLDERS.contains(&folder) || !rel.ends_with(".md") {
-    return Err(format!("Only requirements, exclusions and change requests can be removed: {rel}"));
+    return Err(format!("Only requirements, exclusions, change requests and topics can be removed: {rel}"));
   }
   let path = safe_path(&dir, &rel)?;
   fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))

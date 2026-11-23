@@ -5,6 +5,7 @@ import {
   approveChange,
   askQuestion,
   createItem,
+  createTopic,
   createVault,
   joinVault,
   NoVaultError,
@@ -17,6 +18,7 @@ import {
   saveDoc,
   shareVault,
   syncVault,
+  topicsOf,
   type Doc,
   type DocKind,
   type Meta,
@@ -69,6 +71,7 @@ export function App() {
   const [sync, setSync] = useState<{ at?: Date; error?: string }>({});
   const [notice, setNotice] = useState<string[] | null>(null);
   const [menu, setMenu] = useState<{ doc: Doc; x: number; y: number } | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("prd");
   // Last entry opened in each list tab, so switching tabs returns to it.
   const lastInTab = useRef(new Map<Tab, string>());
@@ -224,6 +227,10 @@ export function App() {
   async function removeEntry(doc: Doc) {
     const v = vaultRef.current;
     if (!v) return;
+    if (doc.kind === "topic" && v.docs.some((d) => d.kind === "requirement" && d.data.topic === doc.data.id)) {
+      setError(`"${label(doc)}" still has requirements. Move them to another topic first.`);
+      return;
+    }
     const name = `${doc.data.id ?? ""} "${label(doc)}"`.trim();
     const inScope = doc.kind === "requirement" && (doc.data.status === "approved" || doc.data.status === "done");
     const ok = await ask(
@@ -362,15 +369,17 @@ export function App() {
         {isList && (
           <aside className="list">
             {tab === "requirement" && (
-              <Section
-                title="Requirements"
+              <RequirementList
                 vault={vault}
-                kinds={["requirement"]}
                 selected={selected}
                 onSelect={setSelected}
                 onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
                 onAdd={() => run(async () => (await createItem(vault, "requirement")).rel)}
-                empty="No requirements yet."
+                renaming={renaming}
+                onRename={(rel, title) => {
+                  setRenaming(null);
+                  if (title.trim()) update(rel, { data: { title: title.trim() } });
+                }}
               />
             )}
             {tab === "exclusion" && (
@@ -426,6 +435,16 @@ export function App() {
               <Header
                 key={doc.rel}
                 doc={doc}
+                topics={topicsOf(vault)}
+                onCreateTopic={async (title) => {
+                  try {
+                    await flush();
+                    const topic = await createTopic(vault, title);
+                    update(doc.rel, { data: { topic: topic.data.id } });
+                  } catch (err) {
+                    setError(String(err));
+                  }
+                }}
                 onChange={(data) => update(doc.rel, { data })}
                 onApprove={() => run(async () => (await approveChange(vault, doc)).rel)}
                 onReject={() => run(() => rejectChange(vault, doc))}
@@ -443,9 +462,21 @@ export function App() {
       {menu && (
         <div
           className="context-menu"
-          style={{ left: Math.min(menu.x, window.innerWidth - 176), top: Math.min(menu.y, window.innerHeight - 48) }}
+          style={{ left: Math.min(menu.x, window.innerWidth - 176), top: Math.min(menu.y, window.innerHeight - 84) }}
           role="menu"
         >
+          {menu.doc.kind === "topic" && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenu(null);
+                setRenaming(menu.doc.rel);
+              }}
+            >
+              Rename topic
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
@@ -486,23 +517,13 @@ function Section(props: {
       </h2>
       {docs.length === 0 && props.empty && <p className="muted small">{props.empty}</p>}
       {docs.map((d) => (
-        <button
+        <EntryItem
           key={d.rel}
-          type="button"
-          className={`item kind-${d.kind} ${d.rel === props.selected ? "active" : ""}`}
-          onClick={() => props.onSelect(d.rel)}
-          onContextMenu={(e) => {
-            if (!props.onMenu) return;
-            e.preventDefault();
-            props.onMenu(d, e.clientX, e.clientY);
-          }}
-        >
-          {d.data.id && <span className="id">{d.data.id}</span>}
-          <span className="title">{label(d)}</span>
-          {d.kind !== "exclusion" && d.data.status && (
-            <span className={`status ${d.data.status}`}>{statusLabel(d.data.status)}</span>
-          )}
-        </button>
+          doc={d}
+          selected={d.rel === props.selected}
+          onSelect={() => props.onSelect(d.rel)}
+          onMenu={props.onMenu ? (x, y) => props.onMenu!(d, x, y) : undefined}
+        />
       ))}
     </section>
   );
@@ -510,6 +531,8 @@ function Section(props: {
 
 function Header(props: {
   doc: Doc;
+  topics: Doc[];
+  onCreateTopic: (title: string) => void;
   onChange: (data: Meta) => void;
   onApprove: () => void;
   onReject: () => void;
@@ -554,6 +577,13 @@ function Header(props: {
               ))}
             </select>
           </label>
+          <TopicPicker
+            topics={props.topics}
+            value={typeof doc.data.topic === "string" ? doc.data.topic : ""}
+            allowUnfiled
+            onPick={(topic) => props.onChange({ topic: topic || undefined })}
+            onNew={props.onCreateTopic}
+          />
           {doc.data.status !== "approved" && doc.data.status !== "done" && (
             <span className="muted small">Not in scope until approved.</span>
           )}
@@ -574,6 +604,13 @@ function Header(props: {
           </span>
           {(doc.data.status === "proposed" || doc.data.status === "needs_info") && (
             <>
+              <TopicPicker
+                topics={props.topics}
+                value={typeof doc.data.topic === "string" ? doc.data.topic : ""}
+                proposedNew={(doc.data.new_topic as { title?: string } | undefined)?.title}
+                onPick={(topic) => props.onChange({ topic, new_topic: undefined })}
+                onNew={(title) => props.onChange({ topic: undefined, new_topic: { title, description: "" } })}
+              />
               <button type="button" className="primary" onClick={props.onApprove}>
                 Approve and add to scope
               </button>
@@ -711,5 +748,189 @@ function JoinVault(props: { onJoin: (url: string, parent: string) => void }) {
         </button>
       </div>
     </div>
+  );
+}
+
+/** Topic selector. Choosing "New topic…" asks for a title inline. */
+function TopicPicker(props: {
+  topics: Doc[];
+  value: string;
+  /** Title of a new topic a change request proposes (created on approval). */
+  proposedNew?: string;
+  allowUnfiled?: boolean;
+  onPick: (topicId: string) => void;
+  onNew: (title: string) => void;
+}) {
+  const [creating, setCreating] = useState(false);
+  const [title, setTitle] = useState("");
+  if (creating) {
+    return (
+      <span className="row topic-new">
+        <input
+          autoFocus
+          value={title}
+          placeholder="New topic title"
+          onChange={(e) => setTitle(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && title.trim()) {
+              props.onNew(title.trim());
+              setCreating(false);
+              setTitle("");
+            }
+            if (e.key === "Escape") setCreating(false);
+          }}
+        />
+        <button
+          type="button"
+          disabled={!title.trim()}
+          onClick={() => {
+            props.onNew(title.trim());
+            setCreating(false);
+            setTitle("");
+          }}
+        >
+          Add
+        </button>
+      </span>
+    );
+  }
+  const value = props.value || (props.proposedNew ? "__proposed" : "");
+  return (
+    <label>
+      Topic
+      <select
+        value={value}
+        onChange={(e) => {
+          if (e.target.value === "__create") setCreating(true);
+          else if (e.target.value !== "__proposed") props.onPick(e.target.value);
+        }}
+      >
+        {(props.allowUnfiled || (!props.value && !props.proposedNew)) && <option value="">Unfiled</option>}
+        {props.proposedNew && <option value="__proposed">New: {props.proposedNew}</option>}
+        {props.topics.map((t) => (
+          <option key={t.rel} value={String(t.data.id)}>
+            {label(t)}
+          </option>
+        ))}
+        <option value="__create">New topic…</option>
+      </select>
+    </label>
+  );
+}
+
+function EntryItem(props: { doc: Doc; selected: boolean; onSelect: () => void; onMenu?: (x: number, y: number) => void }) {
+  const d = props.doc;
+  return (
+    <button
+      type="button"
+      className={`item kind-${d.kind} ${props.selected ? "active" : ""}`}
+      onClick={props.onSelect}
+      onContextMenu={(e) => {
+        if (!props.onMenu) return;
+        e.preventDefault();
+        props.onMenu(e.clientX, e.clientY);
+      }}
+    >
+      {d.data.id && <span className="id">{d.data.id}</span>}
+      <span className="title">{label(d)}</span>
+      {d.kind !== "exclusion" && d.data.status && <span className={`status ${d.data.status}`}>{statusLabel(d.data.status)}</span>}
+    </button>
+  );
+}
+
+/** Requirements grouped under collapsible topic headings, with search. */
+function RequirementList(props: {
+  vault: Vault;
+  selected: string | null;
+  onSelect: (rel: string) => void;
+  onMenu: (doc: Doc, x: number, y: number) => void;
+  onAdd: () => void;
+  renaming: string | null;
+  onRename: (rel: string, title: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const topics = topicsOf(props.vault);
+  const requirements = props.vault.docs.filter((d) => d.kind === "requirement");
+  const known = new Set(topics.map((t) => String(t.data.id)));
+  const q = query.trim().toLowerCase();
+  const matches = (d: Doc) => !q || `${d.data.id ?? ""} ${label(d)}`.toLowerCase().includes(q);
+
+  const groups = [
+    ...topics.map((t) => ({ key: t.rel, topic: t as Doc | null, title: label(t), all: requirements.filter((r) => r.data.topic === t.data.id) })),
+    {
+      key: "__unfiled",
+      topic: null as Doc | null,
+      title: "Unfiled",
+      all: requirements.filter((r) => typeof r.data.topic !== "string" || !known.has(r.data.topic)),
+    },
+  ]
+    .map((g) => ({ ...g, shown: g.title.toLowerCase().includes(q) ? g.all : g.all.filter(matches) }))
+    // Empty groups: keep real topics visible (so they can be renamed or removed) unless searching.
+    .filter((g) => g.shown.length > 0 || (!q && g.topic));
+
+  return (
+    <section>
+      <h2>
+        Requirements
+        <button type="button" className="add" title="New requirement" onClick={props.onAdd}>
+          +
+        </button>
+      </h2>
+      <input className="search" type="search" placeholder="Search requirements or topics" value={query} onChange={(e) => setQuery(e.target.value)} />
+      {groups.length === 0 && <p className="muted small">{q ? "No matches." : "No requirements yet."}</p>}
+      {groups.map((g) => {
+        const open = q !== "" || !collapsed.has(g.key);
+        return (
+          <div key={g.key} className="topic">
+            {g.topic && props.renaming === g.topic.rel ? (
+              <input
+                className="topic-rename"
+                autoFocus
+                defaultValue={g.title}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") props.onRename(g.topic!.rel, e.currentTarget.value);
+                  if (e.key === "Escape") props.onRename(g.topic!.rel, "");
+                }}
+                onBlur={(e) => props.onRename(g.topic!.rel, e.currentTarget.value)}
+              />
+            ) : (
+              <button
+                type="button"
+                className="topic-heading"
+                aria-expanded={open}
+                onClick={() =>
+                  setCollapsed((c) => {
+                    const next = new Set(c);
+                    if (next.has(g.key)) next.delete(g.key);
+                    else next.add(g.key);
+                    return next;
+                  })
+                }
+                onContextMenu={(e) => {
+                  if (!g.topic) return;
+                  e.preventDefault();
+                  props.onMenu(g.topic, e.clientX, e.clientY);
+                }}
+              >
+                <span className="caret">{open ? "▾" : "▸"}</span>
+                <span className="title">{g.title}</span>
+                <span className="muted small">{g.shown.length}</span>
+              </button>
+            )}
+            {open &&
+              g.shown.map((d) => (
+                <EntryItem
+                  key={d.rel}
+                  doc={d}
+                  selected={d.rel === props.selected}
+                  onSelect={() => props.onSelect(d.rel)}
+                  onMenu={(x, y) => props.onMenu(d, x, y)}
+                />
+              ))}
+          </div>
+        );
+      })}
+    </section>
   );
 }

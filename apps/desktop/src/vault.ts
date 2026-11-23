@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { parse } from "yaml";
 import { idSuffix, nextId, parseFrontmatter, renderFrontmatter, vaultTemplates } from "@charter/core/markdown";
 
-export type DocKind = "prd" | "brd" | "requirement" | "exclusion" | "change";
+export type DocKind = "prd" | "brd" | "requirement" | "exclusion" | "change" | "topic";
 export type Meta = Record<string, unknown> & { id?: string; title?: string; status?: string };
 
 export interface Doc {
@@ -45,6 +45,7 @@ const FOLDER_KIND: Record<string, DocKind> = {
   requirements: "requirement",
   exclusions: "exclusion",
   changes: "change",
+  topics: "topic",
 };
 
 function kindOf(rel: string): DocKind | undefined {
@@ -119,20 +120,49 @@ export async function createItem(vault: Vault, kind: "requirement" | "exclusion"
   return doc;
 }
 
+/** Create a parent topic for requirements. */
+export async function createTopic(vault: Vault, title: string, description = ""): Promise<Doc> {
+  const id = nextId("TOP", itemsOf(vault, "topic"), vault.shared ? idSuffix() : undefined);
+  const data: Meta = { id, title };
+  const doc: Doc = { rel: `topics/${id}.md`, kind: "topic", data, body: description };
+  await write(vault.dir, doc.rel, renderFrontmatter(data, description), true);
+  vault.docs.push(doc);
+  return doc;
+}
+
+export function topicsOf(vault: Vault): Doc[] {
+  return vault.docs.filter((d) => d.kind === "topic");
+}
+
 /**
  * Approving a change request is what widens scope: the CR is marked approved and
  * a new approved requirement is created from it, so the MCP gate now lets it through.
  */
 export async function approveChange(vault: Vault, cr: Doc): Promise<Doc> {
+  // File the new requirement under the request's topic, creating the topic it proposed if needed.
+  const proposedTopic = cr.data.new_topic as { title?: string; description?: string } | undefined;
+  const topic =
+    typeof cr.data.topic === "string"
+      ? cr.data.topic
+      : proposedTopic?.title
+        ? (await createTopic(vault, proposedTopic.title, proposedTopic.description ?? "")).data.id
+        : undefined;
   const req = await createItem(
     vault,
     "requirement",
-    { title: cr.data.title ?? cr.data.id, status: "approved", source: cr.data.id },
+    { title: cr.data.title ?? cr.data.id, status: "approved", source: cr.data.id, ...(topic ? { topic } : {}) },
     cr.body.replace(/^#[^\n]*\n+/, ""),
   );
   const updated: Doc = {
     ...cr,
-    data: { ...cr.data, status: "approved", decided: today(), decided_by: vault.identity, requirement: req.data.id },
+    data: {
+      ...cr.data,
+      status: "approved",
+      decided: today(),
+      decided_by: vault.identity,
+      requirement: req.data.id,
+      ...(topic ? { topic, new_topic: undefined } : {}),
+    },
   };
   await saveDoc(vault, updated);
   return req;

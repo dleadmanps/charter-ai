@@ -27,7 +27,8 @@ No API key is needed. The assistant connected over MCP does the reasoning, and C
 ├── charter.yaml        # project name, format version
 ├── prd.md              # product requirements
 ├── brd.md              # business requirements
-├── requirements/       # REQ-001-*.md, status: draft | approved | done | dropped
+├── topics/             # TOP-001-*.md, parent topics that group requirements
+├── requirements/       # REQ-001-*.md, status: draft | approved | done | dropped, topic: TOP-xxx
 ├── exclusions/         # OOS-001-*.md, things explicitly out of scope
 ├── changes/            # CR-001-*.md, status: proposed | approved | rejected
 └── trace.jsonl         # work ↔ requirement links (append-only)
@@ -39,10 +40,10 @@ Only `approved` and `done` requirements count as in scope.
 
 | Tool | Purpose |
 |---|---|
-| `charter_get_scope` | Approved requirements, exclusions, open change requests and the PRD |
+| `charter_get_scope` | Approved requirements grouped by topic, exclusions, open change requests and the PRD |
 | `charter_get_requirement` | Full text of one REQ, OOS or CR |
 | `charter_check_change` | Checks a change against scope. `in_scope` only when the AI cites an approved requirement and quotes the sentence that states the change, which Charter verifies word for word. Otherwise `not_covered` or `conflicts_with_exclusion`, with a conflict table |
-| `charter_propose_change` | Records an out-of-scope request as a `proposed` change request, and returns a `waitCommand` |
+| `charter_propose_change` | Records an out-of-scope request as a `proposed` change request under a parent topic (existing, or a new one when none fits), and returns a `waitCommand` |
 | `charter_wait_for_decision` | Blocks until a change request is approved, rejected or gets a question (with a timeout) |
 | `charter_answer_question` | Submits the user's answer to a reviewer's question and revises the request with it |
 | `charter_link_work` | Links finished work to the requirement ids it serves |
@@ -57,6 +58,10 @@ When the assistant proposes a change, it doesn't just stop. It waits for your de
 4. The wait finishes, and the assistant wakes up and builds the change under the new requirement, or drops it if you rejected it.
 
 This needs the assistant's session to still be open. A closed session is not restarted.
+
+### Topics
+
+Requirements are grouped under parent topics (`topics/TOP-xxx.md`). When the AI proposes a change, it must pick an existing topic, or propose a new one when nothing fits. Charter never picks a topic itself. The reviewer sees the topic on the change request and can change it before approving. Approving files the new requirement under that topic, and creates the topic first if it's new. In the app, the Requirements tab groups requirements under collapsible topic headings, with search. You can also move a requirement to another topic, or right-click a topic to rename or remove it.
 
 ### Clarifying questions
 

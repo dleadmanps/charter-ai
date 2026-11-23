@@ -461,3 +461,51 @@ select {
 .doc-header.kind-change .id {
   color: var(--accent);
 }
+
+/* Topics (REQ-014-o3w) */
+.search {
+  width: 100%;
+  margin: 0 0 8px;
+}
+
+.topic {
+  margin-bottom: 4px;
+}
+
+.topic-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 6px;
+  font-weight: 600;
+}
+
+.topic-heading:hover {
+  background: var(--line);
+}
+
+.topic-heading .title {
+  flex: 1;
+}
+
+.topic-heading .caret {
+  width: 10px;
+  color: var(--muted);
+}
+
+.topic .item {
+  padding-left: 22px;
+}
+
+.topic-rename {
+  width: 100%;
+  margin: 2px 0;
+}
+
+.topic-new input {
+  width: 160px;
+}

@@ -1,11 +1,11 @@
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { idSuffix, nextId, renderFrontmatter, slugify } from "./markdown.js";
 import { isShared } from "./sync.js";
 import { loadVault } from "./vault.js";
-import type { ChangeRequestMeta, Question, TraceEntry, Vault } from "./types.js";
+import type { ChangeRequestMeta, NewTopic, Question, TraceEntry, Vault } from "./types.js";
 
 export interface ProposeChangeInput {
   title: string;
@@ -13,14 +13,44 @@ export interface ProposeChangeInput {
   rationale: string;
   requestedBy: string;
   affects?: string[];
+  /** Existing parent topic id. Exactly one of `topic` and `newTopic` is required. */
+  topic?: string;
+  /** New topic to create on approval, when no existing topic fits. */
+  newTopic?: NewTopic;
+}
+
+// Proposals in one process take turns, so two at once can't pick the same id.
+let proposing: Promise<unknown> = Promise.resolve();
+
+/** Ids already on disk in `changes/`, including files written since the vault was loaded. */
+async function idsOnDisk(dir: string): Promise<{ data: { id: string } }[]> {
+  const names = existsSync(dir) ? await readdir(dir) : [];
+  return names.flatMap((n) => {
+    const id = /^(CR-\d+(?:-[a-z0-9]{3})?)(?:-|\.md$)/.exec(n)?.[1];
+    return id ? [{ data: { id } }] : [];
+  });
 }
 
 /**
  * Write a new change request with status `proposed`.
  * Only a human, in the app, moves it to approved or rejected.
  */
-export async function proposeChange(vault: Vault, input: ProposeChangeInput): Promise<ChangeRequestMeta & { path: string }> {
-  const id = nextId("CR", vault.changes, isShared(vault.dir) ? idSuffix() : undefined);
+export function proposeChange(vault: Vault, input: ProposeChangeInput): Promise<ChangeRequestMeta & { path: string }> {
+  const next = proposing.then(() => writeProposal(vault, input));
+  proposing = next.catch(() => undefined);
+  return next;
+}
+
+async function writeProposal(vault: Vault, input: ProposeChangeInput): Promise<ChangeRequestMeta & { path: string }> {
+  if (Boolean(input.topic) === Boolean(input.newTopic)) {
+    const known = vault.topics.map((t) => `${t.data.id} (${t.data.title})`).join(", ") || "none yet";
+    throw new Error(`Give exactly one of topic (an existing topic id) or new topic. Existing topics: ${known}.`);
+  }
+  if (input.topic && !vault.topics.some((t) => t.data.id === input.topic)) {
+    throw new Error(`Unknown topic ${input.topic}. Use an existing topic id or propose a new topic.`);
+  }
+  const dir = join(vault.dir, "changes");
+  const id = nextId("CR", [...vault.changes, ...(await idsOnDisk(dir))], isShared(vault.dir) ? idSuffix() : undefined);
   const meta: ChangeRequestMeta = {
     id,
     title: input.title,
@@ -28,8 +58,9 @@ export async function proposeChange(vault: Vault, input: ProposeChangeInput): Pr
     created: new Date().toISOString(),
     requested_by: input.requestedBy,
     ...(input.affects?.length ? { affects: input.affects } : {}),
+    ...(input.topic ? { topic: input.topic } : {}),
+    ...(input.newTopic ? { new_topic: input.newTopic } : {}),
   };
-  const dir = join(vault.dir, "changes");
   await mkdir(dir, { recursive: true });
   const path = join(dir, `${id}-${slugify(input.title)}.md`);
   if (existsSync(path)) throw new Error(`Change request file already exists: ${path}`);

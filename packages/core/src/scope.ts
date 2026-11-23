@@ -27,6 +27,8 @@ export interface ScopeMatch {
   /** Share of the change's terms found in this item, 0..1. */
   score: number;
   shared: string[];
+  /** Parent topic id, for requirements. */
+  topic?: string;
 }
 
 /**
@@ -89,7 +91,8 @@ function rank(
     .map((d) => {
       const doc = terms(`${d.data.title} ${d.body} ${("tags" in d.data && d.data.tags?.join(" ")) || ""}`);
       const shared = [...query].filter((t) => doc.has(t));
-      return { id: d.data.id, title: d.data.title, score: shared.length / query.size, shared };
+      const topic = "topic" in d.data && typeof d.data.topic === "string" ? d.data.topic : undefined;
+      return { id: d.data.id, title: d.data.title, score: shared.length / query.size, shared, ...(topic ? { topic } : {}) };
     })
     .filter((m) => m.score >= min)
     .sort((a, b) => b.score - a.score)

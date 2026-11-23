@@ -35,6 +35,7 @@ async function fixture() {
     join(dir, "requirements", "REQ-002-tags.md"),
     renderFrontmatter({ id: "REQ-002", title: "Tag tasks", status: "draft" }, "Tasks can carry tags."),
   );
+  await writeFile(join(dir, "topics", "TOP-001-tasks.md"), renderFrontmatter({ id: "TOP-001", title: "Tasks" }, "Creating and completing tasks."));
   await writeFile(
     join(dir, "exclusions", "OOS-001-sync.md"),
     renderFrontmatter({ id: "OOS-001", title: "Cloud sync", tags: ["sync", "cloud"] }, "No cloud sync or accounts in v1."),
@@ -93,8 +94,8 @@ test("checkChange flags exclusions and uncovered work", async () => {
 
 test("proposeChange writes sequential proposed CRs", async () => {
   const vault = await loadVault((await fixture()).dir);
-  const a = await proposeChange(vault, { title: "Pomodoro timer", rationale: "User asked.", requestedBy: "assistant" });
-  const b = await proposeChange(vault, { title: "Dark mode", rationale: "Nice.", requestedBy: "assistant" });
+  const a = await proposeChange(vault, { topic: "TOP-001", title: "Pomodoro timer", rationale: "User asked.", requestedBy: "assistant" });
+  const b = await proposeChange(vault, { topic: "TOP-001", title: "Dark mode", rationale: "Nice.", requestedBy: "assistant" });
   assert.deepEqual([a.id, b.id], ["CR-001", "CR-002"]);
   const reloaded = await loadVault(vault.dir);
   assert.equal(reloaded.changes[0].data.status, "proposed");
@@ -110,7 +111,7 @@ test("linkWork rejects unknown ids and appends trace lines", async () => {
 
 test("waitForDecision resolves when the CR is approved, and times out while pending", async () => {
   const vault = await loadVault((await fixture()).dir);
-  const cr = await proposeChange(vault, { title: "Dark mode", rationale: "Nice.", requestedBy: "assistant" });
+  const cr = await proposeChange(vault, { topic: "TOP-001", title: "Dark mode", rationale: "Nice.", requestedBy: "assistant" });
 
   const pending = await waitForDecision(vault.dir, cr.id, { timeoutMs: 30, pollMs: 10 });
   assert.equal(pending.status, "proposed");
@@ -168,7 +169,7 @@ test("shared vault: share, join, propose on one side, approve on the other", asy
   g(baVault, "config", "user.name", "Bea");
   g(baVault, "config", "user.email", "b@x");
 
-  const cr = await proposeChange(await loadVault(devVault), { title: "Gift cards", rationale: "Wanted.", requestedBy: "Dana's assistant" });
+  const cr = await proposeChange(await loadVault(devVault), { newTopic: { title: "Checkout", description: "Paying for orders." }, title: "Gift cards", rationale: "Wanted.", requestedBy: "Dana's assistant" });
   assert.match(cr.id, /^CR-001-[a-z0-9]{3}$/);
   await syncVault(devVault);
   assert.equal((await syncVault(baVault)).received, true);
@@ -183,7 +184,7 @@ test("shared vault: share, join, propose on one side, approve on the other", asy
 
 test("clarifying question: wait wakes with it, answer revises the request, review continues", async () => {
   const vault = await loadVault((await fixture()).dir);
-  const cr = await proposeChange(vault, { title: "Better search", rationale: "Make search better.", requestedBy: "Dana's assistant" });
+  const cr = await proposeChange(vault, { topic: "TOP-001", title: "Better search", rationale: "Make search better.", requestedBy: "Dana's assistant" });
   await assert.rejects(answerQuestion(vault, cr.id, { answer: "x", answeredBy: "Dana", rationale: "xyz" }), /no open question/);
 
   // Reviewer asks (the same edit the app makes).
@@ -216,4 +217,24 @@ test("clarifying question: wait wakes with it, answer revises the request, revie
 
   // Back with the reviewer: waiting again times out as proposed.
   assert.equal((await waitForDecision(vault.dir, cr.id, { pollMs: 10, timeoutMs: 30 })).status, "proposed");
+});
+
+test("proposeChange requires exactly one known topic or a new topic", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  const base = { title: "Due dates", rationale: "Tasks get due dates.", requestedBy: "a" };
+  await assert.rejects(proposeChange(vault, base), /exactly one of topic.*TOP-001 \(Tasks\)/);
+  await assert.rejects(proposeChange(vault, { ...base, topic: "TOP-404" }), /Unknown topic TOP-404/);
+  const withNew = await proposeChange(vault, { ...base, newTopic: { title: "Scheduling", description: "Dates and reminders." } });
+  assert.deepEqual(withNew.new_topic, { title: "Scheduling", description: "Dates and reminders." });
+  assert.equal(withNew.topic, undefined);
+});
+
+test("concurrent proposals get distinct ids", async () => {
+  const dir = (await fixture()).dir;
+  const [a, b] = await Promise.all([
+    loadVault(dir).then((v) => proposeChange(v, { topic: "TOP-001", title: "One", rationale: "First.", requestedBy: "a" })),
+    loadVault(dir).then((v) => proposeChange(v, { topic: "TOP-001", title: "Two", rationale: "Second.", requestedBy: "a" })),
+  ]);
+  assert.notEqual(a.id, b.id);
+  assert.deepEqual([a.id, b.id].sort(), ["CR-001", "CR-002"]);
 });

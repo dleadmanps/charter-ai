@@ -38,12 +38,13 @@ async function readFolder<T extends { id: string }>(dir: string): Promise<VaultD
 /** Load every document in a vault. `dir` is the `.charter` directory itself. */
 export async function loadVault(dir: string): Promise<Vault> {
   const config = parse(await readFile(join(dir, "charter.yaml"), "utf8")) as VaultConfig;
-  const [prd, brd, requirements, exclusions, changes] = await Promise.all([
+  const [prd, brd, requirements, exclusions, changes, topics] = await Promise.all([
     readOptionalDoc<Record<string, unknown>>(join(dir, "prd.md")),
     readOptionalDoc<Record<string, unknown>>(join(dir, "brd.md")),
     readFolder(join(dir, "requirements")),
     readFolder(join(dir, "exclusions")),
     readFolder(join(dir, "changes")),
+    readFolder(join(dir, "topics")),
   ]);
   return {
     dir,
@@ -53,6 +54,7 @@ export async function loadVault(dir: string): Promise<Vault> {
     requirements: requirements as Vault["requirements"],
     exclusions: exclusions as Vault["exclusions"],
     changes: changes as Vault["changes"],
+    topics: topics as Vault["topics"],
   };
 }
 
@@ -62,7 +64,7 @@ export async function initVault(projectDir: string, name: string): Promise<strin
   if (existsSync(join(dir, "charter.yaml"))) {
     throw new Error(`A Charter vault already exists at ${dir}`);
   }
-  for (const sub of ["requirements", "exclusions", "changes"]) {
+  for (const sub of ["requirements", "exclusions", "changes", "topics"]) {
     await mkdir(join(dir, sub), { recursive: true });
   }
   for (const [rel, content] of Object.entries(vaultTemplates(name))) {
