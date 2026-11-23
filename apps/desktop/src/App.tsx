@@ -70,6 +70,9 @@ export function App() {
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const vaultRef = useRef(vault);
+  // Explicit project opens (Open…, Create) so far, and how many are in flight.
+  const explicitLoads = useRef(0);
+  const opening = useRef(0);
   vaultRef.current = vault;
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -83,14 +86,23 @@ export function App() {
   const syncing = useRef(false);
 
   const load = useCallback(async (path: string, quiet = false) => {
+    // Opening a project wins over background reloads (focus, sync) of the previous one:
+    // a reload that finishes after, or while, the user opens another project is dropped.
+    const seq = quiet ? explicitLoads.current : ++explicitLoads.current;
+    if (!quiet) opening.current += 1;
     try {
       const fresh = await openVault(path);
+      const stale =
+        seq !== explicitLoads.current ||
+        (quiet && (opening.current > 0 || (vaultRef.current !== null && vaultRef.current.project !== fresh.project)));
+      if (stale) return null;
       // Keep unsaved edits: they win over the copy on disk until saved or discarded.
       const current = vaultRef.current;
       const v =
         current && current.project === fresh.project && dirtyRef.current.size
           ? { ...fresh, docs: fresh.docs.map((d) => (dirtyRef.current.has(d.rel) ? (current.docs.find((c) => c.rel === d.rel) ?? d) : d)) }
           : fresh;
+      vaultRef.current = v;
       setVault(v);
       // Background reloads (focus, sync) must not dismiss the Set up Charter screen (REQ-024-imh).
       if (!quiet) setMissing(null);
@@ -99,10 +111,12 @@ export function App() {
       storage((s) => s.setItem(LAST_PROJECT, v.project));
       return v;
     } catch (err) {
-      if (quiet) return null;
+      if (quiet || seq !== explicitLoads.current) return null;
       if (err instanceof NoVaultError) setMissing(path);
       else setError(String(err instanceof Error ? err.message : err));
       return null;
+    } finally {
+      if (!quiet) opening.current -= 1;
     }
   }, []);
 
