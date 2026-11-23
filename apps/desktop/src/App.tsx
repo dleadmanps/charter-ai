@@ -24,6 +24,16 @@ import {
 } from "./vault";
 
 const LAST_PROJECT = "charter.lastProject";
+
+type Tab = DocKind;
+const TABS: { tab: Tab; label: string }[] = [
+  { tab: "prd", label: "PRD" },
+  { tab: "brd", label: "BRD" },
+  { tab: "requirement", label: "Requirements" },
+  { tab: "exclusion", label: "Out of scope" },
+  { tab: "change", label: "Change requests" },
+];
+const LIST_TABS: Tab[] = ["requirement", "exclusion", "change"];
 const SAVE_DELAY_MS = 400;
 /** How often a shared vault pulls teammates' changes. */
 const SYNC_INTERVAL_MS = 7000;
@@ -59,6 +69,9 @@ export function App() {
   const [sync, setSync] = useState<{ at?: Date; error?: string }>({});
   const [notice, setNotice] = useState<string[] | null>(null);
   const [menu, setMenu] = useState<{ doc: Doc; x: number; y: number } | null>(null);
+  const [tab, setTab] = useState<Tab>("prd");
+  // Last entry opened in each list tab, so switching tabs returns to it.
+  const lastInTab = useRef(new Map<Tab, string>());
   const syncing = useRef(false);
   const needsReload = useRef(false);
   const pushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -129,6 +142,14 @@ export function App() {
     const timer = setInterval(() => void syncNow(), SYNC_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [vault?.shared, vault?.dir, syncNow]);
+
+  // Opening a document (from a tab, a banner or a link) moves to its tab.
+  useEffect(() => {
+    const doc = vault?.docs.find((d) => d.rel === selected);
+    if (!doc) return;
+    setTab(doc.kind);
+    lastInTab.current.set(doc.kind, doc.rel);
+  }, [selected, vault]);
 
   // Close the context menu on any click, scroll or Escape.
   useEffect(() => {
@@ -272,19 +293,46 @@ export function App() {
     );
   }
 
-  const doc = vault.docs.find((d) => d.rel === selected) ?? null;
+  const doc = vault.docs.find((d) => d.rel === selected && d.kind === tab) ?? null;
   const proposed = waiting.length;
+  const isList = LIST_TABS.includes(tab);
+
+  function openTab(next: Tab) {
+    setTab(next);
+    const docs = vault!.docs.filter((d) => d.kind === next);
+    const last = lastInTab.current.get(next);
+    setSelected(docs.find((d) => d.rel === last)?.rel ?? docs[0]?.rel ?? null);
+  }
 
   return (
-    <div className="layout">
-      <aside className="sidebar">
-        <div className="project">
+    <div className="app">
+      <header className="topbar">
+        <div className="project" title={vault.project}>
           <strong>{vault.name}</strong>
-          <span className="muted path" title={vault.project}>
-            {vault.project}
-          </span>
         </div>
-        <div className="toolbar">
+        <nav className="tabs" role="tablist">
+          {TABS.map((t) => (
+            <button
+              key={t.tab}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.tab}
+              className={`tab ${tab === t.tab ? "active" : ""}`}
+              onClick={() => openTab(t.tab)}
+            >
+              {t.label}
+              {t.tab === "change" && proposed > 0 && <span className="count">{proposed}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="actions">
+          <span className={`sync small ${sync.error ? "error" : "muted"}`} title={sync.error ?? vault.project}>
+            {vault.shared
+              ? sync.error
+                ? "Sync failed"
+                : `${vault.identity}${sync.at ? ` · synced ${sync.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
+              : "Local only"}
+          </span>
           <button type="button" onClick={pickFolder}>
             Open…
           </button>
@@ -308,42 +356,89 @@ export function App() {
             </button>
           )}
         </div>
-        <p className={`sync small ${sync.error ? "error" : "muted"}`} title={sync.error}>
-          {vault.shared
-            ? sync.error
-              ? "Sync failed. Hover for details."
-              : `Shared as ${vault.identity}${sync.at ? ` · synced ${sync.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
-            : "Local only"}
-        </p>
-        <Section title="Documents" vault={vault} kinds={["prd", "brd"]} selected={selected} onSelect={setSelected} />
-        <Section
-          title="Requirements"
-          vault={vault}
-          kinds={["requirement"]}
-          selected={selected}
-          onSelect={setSelected}
-          onMenu={(doc, x, y) => setMenu({ doc, x, y })}
-          onAdd={() => run(async () => (await createItem(vault, "requirement")).rel)}
-        />
-        <Section
-          title="Out of scope"
-          vault={vault}
-          kinds={["exclusion"]}
-          selected={selected}
-          onSelect={setSelected}
-          onMenu={(doc, x, y) => setMenu({ doc, x, y })}
-          onAdd={() => run(async () => (await createItem(vault, "exclusion")).rel)}
-        />
-        <Section
-          title={proposed ? `Change requests (${proposed} waiting)` : "Change requests"}
-          vault={vault}
-          kinds={["change"]}
-          selected={selected}
-          onSelect={setSelected}
-          onMenu={(doc, x, y) => setMenu({ doc, x, y })}
-          empty="None yet. The AI assistant files these when asked for out-of-scope work."
-        />
-      </aside>
+      </header>
+
+      <div className={`body ${isList ? "with-list" : ""}`}>
+        {isList && (
+          <aside className="list">
+            {tab === "requirement" && (
+              <Section
+                title="Requirements"
+                vault={vault}
+                kinds={["requirement"]}
+                selected={selected}
+                onSelect={setSelected}
+                onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
+                onAdd={() => run(async () => (await createItem(vault, "requirement")).rel)}
+                empty="No requirements yet."
+              />
+            )}
+            {tab === "exclusion" && (
+              <Section
+                title="Out of scope"
+                vault={vault}
+                kinds={["exclusion"]}
+                selected={selected}
+                onSelect={setSelected}
+                onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
+                onAdd={() => run(async () => (await createItem(vault, "exclusion")).rel)}
+                empty="Nothing excluded yet."
+              />
+            )}
+            {tab === "change" && (
+              <Section
+                title={proposed ? `Change requests · ${proposed} waiting` : "Change requests"}
+                vault={vault}
+                kinds={["change"]}
+                selected={selected}
+                onSelect={setSelected}
+                onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
+                empty="None yet. The AI assistant files these when asked for out-of-scope work."
+              />
+            )}
+          </aside>
+        )}
+
+        <main className="editor">
+          {notice && (
+            <div className="banner" onClick={() => setNotice(null)}>
+              <strong>Vault shared.</strong> Teammates can join with this repo's URL.
+              {notice.map((n) => (
+                <div key={n} className="small">
+                  {n}
+                </div>
+              ))}
+            </div>
+          )}
+          {proposed > 0 && tab !== "change" && (
+            <button type="button" className="banner attention" onClick={() => setSelected(waiting[0].rel)}>
+              {proposed === 1 ? "1 change request needs" : `${proposed} change requests need`} your approval:{" "}
+              <strong>{label(waiting[0])}</strong>
+            </button>
+          )}
+          {error && (
+            <p className="error" onClick={() => setError(null)}>
+              {error}
+            </p>
+          )}
+          {doc ? (
+            <>
+              <Header
+                key={doc.rel}
+                doc={doc}
+                onChange={(data) => update(doc.rel, { data })}
+                onApprove={() => run(async () => (await approveChange(vault, doc)).rel)}
+                onReject={() => run(() => rejectChange(vault, doc))}
+                onAsk={(question) => run(() => askQuestion(vault, doc, question))}
+                onJump={(id) => setSelected(vault.docs.find((d) => d.data.id === id)?.rel ?? selected)}
+              />
+              <Editor key={`${doc.rel}:${generation}`} value={doc.body} onChange={(body) => update(doc.rel, { body })} />
+            </>
+          ) : (
+            <p className="muted">{isList ? "Select an entry from the list." : "This document doesn't exist yet."}</p>
+          )}
+        </main>
+      </div>
 
       {menu && (
         <div
@@ -364,46 +459,6 @@ export function App() {
           </button>
         </div>
       )}
-
-      <main className="editor">
-        {notice && (
-          <div className="banner" onClick={() => setNotice(null)}>
-            <strong>Vault shared.</strong> Teammates can join with this repo's URL.
-            {notice.map((n) => (
-              <div key={n} className="small">
-                {n}
-              </div>
-            ))}
-          </div>
-        )}
-        {proposed > 0 && waiting[0].rel !== selected && (
-          <button type="button" className="banner attention" onClick={() => setSelected(waiting[0].rel)}>
-            {proposed === 1 ? "1 change request needs" : `${proposed} change requests need`} your approval:{" "}
-            <strong>{label(waiting[0])}</strong>
-          </button>
-        )}
-        {error && (
-          <p className="error" onClick={() => setError(null)}>
-            {error}
-          </p>
-        )}
-        {doc ? (
-          <>
-            <Header
-              key={doc.rel}
-              doc={doc}
-              onChange={(data) => update(doc.rel, { data })}
-              onApprove={() => run(async () => (await approveChange(vault, doc)).rel)}
-              onReject={() => run(() => rejectChange(vault, doc))}
-              onAsk={(question) => run(() => askQuestion(vault, doc, question))}
-              onJump={(id) => setSelected(vault.docs.find((d) => d.data.id === id)?.rel ?? selected)}
-            />
-            <Editor key={`${doc.rel}:${generation}`} value={doc.body} onChange={(body) => update(doc.rel, { body })} />
-          </>
-        ) : (
-          <p className="muted">Select a document.</p>
-        )}
-      </main>
     </div>
   );
 }

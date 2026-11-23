@@ -128,44 +128,97 @@ select {
   gap: 4px;
 }
 
-/* Main layout */
-.layout {
+/* Main layout: top navigation bar over the content */
+.app {
   display: grid;
-  grid-template-columns: 280px 1fr;
+  grid-template-rows: auto 1fr;
   height: 100vh;
 }
 
-.sidebar {
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 14px;
   background: var(--panel);
-  border-right: 1px solid var(--line);
-  padding: 14px 10px;
-  overflow-y: auto;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
 }
 
 .project {
-  display: flex;
-  flex-direction: column;
-  padding: 0 6px 10px;
-}
-
-.path {
-  font-size: 11px;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.toolbar {
+.tabs {
   display: flex;
+  align-self: stretch;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  padding: 0 6px 8px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 12px 12px 10px;
+  white-space: nowrap;
+  color: var(--muted);
 }
 
-.sidebar section {
-  margin-top: 12px;
+.tab:hover {
+  color: var(--text);
 }
 
-.sidebar h2 {
+.tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.count {
+  font-size: 11px;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  text-align: center;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.body {
+  display: grid;
+  grid-template-columns: 1fr;
+  min-height: 0;
+}
+
+.body.with-list {
+  grid-template-columns: 300px 1fr;
+}
+
+.list {
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  padding: 12px 10px;
+  overflow-y: auto;
+}
+
+.list h2 {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -173,15 +226,15 @@ select {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
-  margin: 0 6px 4px;
+  margin: 0 6px 6px;
 }
 
-.sidebar .add {
+.list .add {
   padding: 0 7px;
   line-height: 18px;
 }
 
-.sidebar .small {
+.list .small {
   margin: 2px 6px;
 }
 
@@ -312,7 +365,7 @@ select {
 }
 
 .sync {
-  margin: 0 6px 4px;
+  margin-right: 4px;
 }
 
 .banner {
