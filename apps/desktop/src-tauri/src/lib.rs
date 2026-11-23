@@ -1,3 +1,4 @@
+mod intake;
 mod setup;
 mod sync;
 
@@ -7,7 +8,7 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 const VAULT_DIR: &str = ".charter";
-const DOC_FOLDERS: [&str; 4] = ["requirements", "exclusions", "changes", "topics"];
+const DOC_FOLDERS: [&str; 6] = ["requirements", "exclusions", "changes", "topics", "intake", "bugs"];
 const ALLOWED_EXTENSIONS: [&str; 3] = ["md", "yaml", "jsonl"];
 
 #[derive(Serialize)]
@@ -52,7 +53,7 @@ fn open_vault(path: String) -> Result<VaultSnapshot, String> {
     return Err("NO_VAULT".into());
   }
   let mut files = Vec::new();
-  for rel in ["charter.yaml", "prd.md", "brd.md"] {
+  for rel in ["charter.yaml", "prd.md", "brd.md", "intake.yaml"] {
     read_text(&dir, rel, &mut files)?;
   }
   for folder in DOC_FOLDERS {
@@ -126,6 +127,11 @@ pub fn run() {
       open_vault,
       write_vault_file,
       remove_vault_file,
+      intake::intake_status,
+      intake::intake_connect,
+      intake::intake_disconnect,
+      intake::intake_check,
+      intake::classify_intake,
       setup::setup_project,
       setup::connect_ai,
       setup::ai_server,

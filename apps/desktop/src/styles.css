@@ -572,3 +572,83 @@ select {
   margin: 0;
   padding-left: 18px;
 }
+
+/* Intake and Bugs (REQ-029-f0w) */
+.intake-actions {
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.settings-entry {
+  border-bottom: 1px solid var(--line);
+}
+
+.empty {
+  padding: 4px 12px;
+}
+
+.intake-settings section {
+  margin: 18px 0;
+}
+
+.intake-settings h2 {
+  font-size: 15px;
+  margin: 0 0 6px;
+}
+
+.intake-settings .steps {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.connect-form input,
+.intake-settings form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.watch-list {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.watch-list li {
+  justify-content: space-between;
+  padding: 3px 0;
+}
+
+.command {
+  width: 100%;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.email-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+  font-family: system-ui, sans-serif;
+  font-size: 14px;
+}
+
+.classify-output {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.kind-bug blockquote {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--line);
+}
+
+input.short {
+  width: 120px;
+}

@@ -10,7 +10,7 @@ import {
   vaultTemplates,
 } from "@charter/core/markdown";
 
-export type DocKind = "prd" | "brd" | "requirement" | "exclusion" | "change" | "topic";
+export type DocKind = "prd" | "brd" | "requirement" | "exclusion" | "change" | "topic" | "intake" | "bug";
 export type Meta = Record<string, unknown> & { id?: string; title?: string; status?: string };
 
 export interface Doc {
@@ -34,6 +34,8 @@ export interface Vault {
   canShare: boolean;
   /** The vault branch has been pushed to a remote. */
   published: boolean;
+  /** Sender addresses Intake watches, from `intake.yaml` (REQ-029-f0w). */
+  watch: string[];
 }
 
 interface VaultInfo {
@@ -57,6 +59,8 @@ const FOLDER_KIND: Record<string, DocKind> = {
   exclusions: "exclusion",
   changes: "change",
   topics: "topic",
+  intake: "intake",
+  bugs: "bug",
 };
 
 function kindOf(rel: string): DocKind | undefined {
@@ -78,7 +82,13 @@ export async function openVault(path: string): Promise<Vault> {
   }
   let name = snap.project.split("/").pop() ?? "Project";
   const docs: Doc[] = [];
+  let watch: string[] = [];
   for (const file of snap.files) {
+    if (file.rel === "intake.yaml") {
+      const w = (parse(file.content) as { watch?: unknown } | null)?.watch;
+      watch = Array.isArray(w) ? w.map(String) : [];
+      continue;
+    }
     if (file.rel === "charter.yaml") {
       name = (parse(file.content) as { name?: string } | null)?.name ?? name;
       continue;
@@ -91,7 +101,7 @@ export async function openVault(path: string): Promise<Vault> {
     docs.push({ rel: file.rel, kind, data, body: body.replace(/^\n+/, "") });
   }
   const info = await invoke<VaultInfo>("vault_info", { dir: snap.dir });
-  return { dir: snap.dir, project: snap.project, name, docs, shared: info.shared, identity: info.identity, canShare: info.can_share, published: info.published };
+  return { dir: snap.dir, project: snap.project, name, docs, shared: info.shared, identity: info.identity, canShare: info.can_share, published: info.published, watch };
 }
 
 function write(dir: string, rel: string, content: string, createNew = false) {
@@ -141,20 +151,23 @@ export function publishVault(vault: Vault): Promise<string> {
 const NEW_ITEM = {
   requirement: { prefix: "REQ", folder: "requirements", title: "New requirement" },
   exclusion: { prefix: "OOS", folder: "exclusions", title: "New exclusion" },
+  bug: { prefix: "BUG", folder: "bugs", title: "New bug" },
 } as const;
 
 function itemsOf(vault: Vault, kind: DocKind) {
   return vault.docs.filter((d) => d.kind === kind) as (Doc & { data: { id: string } })[];
 }
 
-export async function createItem(vault: Vault, kind: "requirement" | "exclusion", fields: Meta = {}, body = "") {
+export async function createItem(vault: Vault, kind: "requirement" | "exclusion" | "bug", fields: Meta = {}, body = "") {
   const spec = NEW_ITEM[kind];
   // Shared vaults get a random suffix so two devices never create the same id.
   const id = nextId(spec.prefix, itemsOf(vault, kind), vault.shared ? idSuffix() : undefined);
   const data: Meta =
     kind === "requirement"
       ? { id, title: spec.title, status: "draft", priority: "should", ...fields }
-      : { id, title: spec.title, ...fields };
+      : kind === "bug"
+        ? { id, title: spec.title, status: "open", reported_by: vault.identity, created: new Date().toISOString(), ...fields }
+        : { id, title: spec.title, ...fields };
   const doc: Doc = { rel: `${spec.folder}/${id}.md`, kind, data, body };
   await write(vault.dir, doc.rel, renderFrontmatter(data, body), true);
   return doc;
@@ -293,4 +306,43 @@ export function joinVault(url: string, project: string) {
 
 function today() {
   return new Date().toISOString().slice(0, 10);
+}
+
+// ---- Intake (REQ-029-f0w) ----
+
+/** Save the watched sender addresses, shared with the team in `intake.yaml`. */
+export async function saveWatch(vault: Vault, watch: string[]) {
+  const clean = [...new Set(watch.map((w) => w.trim().toLowerCase()).filter(Boolean))];
+  const body = clean.length ? `watch:\n${clean.map((w) => `  - ${JSON.stringify(w)}`).join("\n")}\n` : "watch: []\n";
+  await write(vault.dir, "intake.yaml", `# Sender addresses Charter's Intake watches.\n${body}`);
+}
+
+export interface IntakeConnection {
+  connected: boolean;
+  email?: string;
+  storage?: "keychain" | "file";
+}
+
+export async function intakeStatus(): Promise<IntakeConnection> {
+  const s = await invoke<{ connected: boolean; email: string | null; storage: "keychain" | "file" | null }>("intake_status");
+  return { connected: s.connected, email: s.email ?? undefined, storage: s.storage ?? undefined };
+}
+
+export async function intakeConnect(email: string, password: string): Promise<IntakeConnection> {
+  const s = await invoke<{ connected: boolean; email: string | null; storage: "keychain" | "file" | null }>("intake_connect", { email, password });
+  return { connected: s.connected, email: s.email ?? undefined, storage: s.storage ?? undefined };
+}
+
+export function intakeDisconnect(): Promise<void> {
+  return invoke<void>("intake_disconnect");
+}
+
+/** Fetch new emails from watched senders into the vault. */
+export async function intakeCheck(vault: Vault): Promise<number> {
+  return (await invoke<{ added: number }>("intake_check", { dir: vault.dir, watch: vault.watch })).added;
+}
+
+/** Run the user's AI tool in the project to classify waiting items. Resolves with its exit code. */
+export function runClassify(vault: Vault, command: string): Promise<number> {
+  return invoke<number>("classify_intake", { project: vault.project, command });
 }

@@ -48,6 +48,8 @@ Only `approved` and `done` requirements count as in scope.
 | `charter_answer_question` | Submits the user's answer to a reviewer's question and revises the request with it |
 | `charter_start_work` | Starts a work session on approved requirements and returns a `watchCommand` that wakes the agent if they change mid-task |
 | `charter_acknowledge_changes` | Records the user's decision (continue, or change direction) on mid-task requirement changes |
+| `charter_list_intake` / `charter_classify_intake` | Lists waiting intake emails; files one as a change request, a bug or no action |
+| `charter_list_bugs` / `charter_resolve_bug` | Lists open bugs with the requirement each breaks; marks one fixed |
 | `charter_link_work` | Links finished work to the requirement ids it serves, and ends the work session |
 
 ### Approving resumes the agent
@@ -78,6 +80,18 @@ Before building, the agent calls `charter_start_work` with the requirements the 
 | REQ-004 Desktop vault editor | Title: "Vault editor" → "Desktop vault editor"; Status: draft → approved | Bea |
 
 The answer is recorded with `charter_acknowledge_changes`. When a developer says they're working on an area (for example "the UI"), the agent starts a session on those topics right away (`charter_start_work` with `topics`, sub-topics included). In the app, edits stay unsaved until you click **Save** (or press Ctrl+S). Saving is what developers' agents see, so half-typed edits never trigger an alert, and in a shared vault it pushes straight away. Leaving a document with unsaved changes asks whether to save, discard or cancel. Sessions are local to the machine (`.charter/.sessions/`, git-ignored). This is a soft stop: file edits aren't blocked.
+
+### Intake and bugs
+
+The **Intake** tab connects to Gmail **read-only** with an app password (the screen shows how to make one; Charter only opens the inbox read-only and keeps the password in this computer's keychain, never in the vault). Add the client addresses to watch: they're shared with the team in `.charter/intake.yaml`. Every 5 minutes while the app is open (and on **Check now**), emails from those addresses are saved to `.charter/intake/` (the first check looks back 14 days; the same email is never added twice).
+
+Emails wait in Intake until someone clicks **Classify with AI**. That runs your AI tool in the project folder (by default Claude Code, `claude -p`, allowed only Charter's tools; change the command on the Intake tab), which files each email with `charter_list_intake` and `charter_classify_intake`:
+
+- **Change request**: asks to change or add something no approved requirement states. Filed for approval, with the sender as the requester.
+- **Bug**: something not working as an approved requirement states, citing it and quoting the sentence. Goes to the **Bugs** tab.
+- **No action**: anything else (thanks, scheduling).
+
+Developers' agents pull open bugs with `charter_list_bugs` and close them with `charter_resolve_bug`. Bugs can also be added and edited by hand on the Bugs tab.
 
 ### Clarifying questions
 

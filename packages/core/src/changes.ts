@@ -17,6 +17,8 @@ export interface ProposeChangeInput {
   topic?: string;
   /** New topic to create on approval, when no existing topic fits. */
   newTopic?: NewTopic;
+  /** Intake item (email) it came from. */
+  intake?: string;
 }
 
 // Proposals in one process take turns, so two at once can't pick the same id.
@@ -66,6 +68,7 @@ async function writeProposal(vault: Vault, input: ProposeChangeInput): Promise<C
     ...(input.affects?.length ? { affects: input.affects } : {}),
     ...(input.topic ? { topic: input.topic } : {}),
     ...(input.newTopic ? { new_topic: input.newTopic } : {}),
+    ...(input.intake ? { intake: input.intake } : {}),
   };
   await mkdir(dir, { recursive: true });
   const path = join(dir, `${id}-${slugify(input.title)}.md`);

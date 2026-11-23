@@ -77,6 +77,51 @@ export interface ChangeRequestMeta {
   topic?: string;
   /** Or a new topic to create on approval, when none fits. */
   new_topic?: NewTopic;
+  /** Intake item (email) this request came from (REQ-029-f0w). */
+  intake?: string;
+}
+
+/** What an intake item became once classified. `waiting` until someone classifies it. */
+export type IntakeStatus = "waiting" | "change_request" | "bug" | "no_action";
+
+/** An email from a watched sender, waiting to be classified (REQ-029-f0w). Body: the plain text. */
+export interface IntakeMeta {
+  /** `INT-` plus a hash of the Message-ID, so the same email is never added twice. */
+  id: string;
+  title: string;
+  from: string;
+  date: string;
+  message_id: string;
+  status: IntakeStatus;
+  /** The change request or bug it became. */
+  result?: string;
+  classified_by?: string;
+  classified_at?: string;
+}
+
+export type BugStatus = "open" | "fixed";
+
+/** Something not working as an approved requirement states. Body: what's wrong. */
+export interface BugMeta {
+  id: string;
+  title: string;
+  status: BugStatus;
+  /** The requirement it breaks, and the sentence of it that isn't met. */
+  requirement?: string;
+  quote?: string;
+  /** Intake item it came from, if any. */
+  intake?: string;
+  reported_by?: string;
+  created?: string;
+  fixed_by?: string;
+  fixed_at?: string;
+  fix_summary?: string;
+  commit?: string;
+}
+
+/** `intake.yaml`: the sender addresses to watch, shared with the team. */
+export interface IntakeConfig {
+  watch: string[];
 }
 
 export interface Vault {
@@ -89,6 +134,8 @@ export interface Vault {
   exclusions: VaultDoc<ExclusionMeta>[];
   changes: VaultDoc<ChangeRequestMeta>[];
   topics: VaultDoc<TopicMeta>[];
+  intake: VaultDoc<IntakeMeta>[];
+  bugs: VaultDoc<BugMeta>[];
 }
 
 /** One line of `trace.jsonl`: links a piece of work to the requirements it serves. */

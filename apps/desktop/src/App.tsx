@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import {
+  BugHeader,
+  BugList,
+  DEFAULT_CLASSIFY_COMMAND,
+  INTAKE_SETTINGS,
+  IntakeList,
+  IntakeSettings,
+  IntakeView,
+} from "./Intake";
 import { Editor } from "./Editor";
 import {
   approveChange,
@@ -7,6 +17,13 @@ import {
   createItem,
   createTopic,
   aiServer,
+  intakeCheck,
+  intakeConnect,
+  intakeDisconnect,
+  intakeStatus,
+  runClassify,
+  saveWatch,
+  type IntakeConnection,
   connectAi,
   publishVault,
   setupProject,
@@ -32,15 +49,22 @@ import {
 
 const LAST_PROJECT = "charter.lastProject";
 
-type Tab = "prd" | "brd" | "requirement";
+type Tab = "prd" | "brd" | "requirement" | "intake" | "bugs";
 const TABS: { tab: Tab; label: string }[] = [
   { tab: "prd", label: "PRD" },
   { tab: "brd", label: "BRD" },
   { tab: "requirement", label: "Requirements" },
+  { tab: "intake", label: "Intake" },
+  { tab: "bugs", label: "Bugs" },
 ];
+/** How often Intake checks Gmail while the app is open (REQ-029-f0w). */
+const INTAKE_INTERVAL_MS = 5 * 60 * 1000;
+const CLASSIFY_COMMAND = "charter.classifyCommand";
 
 /** Requirements, change requests, exclusions and topics all live on the Requirements tab (REQ-016-9hn). */
 function tabOf(kind: DocKind): Tab {
+  if (kind === "intake") return "intake";
+  if (kind === "bug") return "bugs";
   return kind === "prd" || kind === "brd" ? kind : "requirement";
 }
 /** How often a shared vault pulls teammates' changes. */
@@ -82,6 +106,12 @@ export function App() {
   const [sync, setSync] = useState<{ at?: Date; error?: string }>({});
   const [notice, setNotice] = useState<string[] | null>(null);
   // What the last project setup did (REQ-027-txx).
+  // Intake (REQ-029-f0w)
+  const [intakeConn, setIntakeConn] = useState<IntakeConnection>({ connected: false });
+  const [checking, setChecking] = useState(false);
+  const [classifying, setClassifying] = useState(false);
+  const [classifyOutput, setClassifyOutput] = useState<string[]>([]);
+  const [classifyCommand, setClassifyCommand] = useState(() => storage((s) => s.getItem(CLASSIFY_COMMAND)) ?? DEFAULT_CLASSIFY_COMMAND);
   const [setupSummary, setSetupSummary] = useState<{
     project: string;
     steps: string[];
@@ -117,7 +147,7 @@ export function App() {
       // Background reloads (focus, sync) must not dismiss the Set up Charter screen (REQ-024-imh).
       if (!quiet) setMissing(null);
       setError(null);
-      setSelected((s) => (s && v.docs.some((d) => d.rel === s) ? s : (v.docs[0]?.rel ?? null)));
+      setSelected((s) => (s && (s === INTAKE_SETTINGS || v.docs.some((d) => d.rel === s)) ? s : (v.docs[0]?.rel ?? null)));
       storage((s) => s.setItem(LAST_PROJECT, v.project));
       return v;
     } catch (err) {
@@ -335,6 +365,59 @@ export function App() {
     }
   }
 
+  useEffect(() => {
+    intakeStatus().then(setIntakeConn, () => undefined);
+  }, []);
+
+  const checkIntake = useCallback(
+    async (quiet = false) => {
+      const v = vaultRef.current;
+      if (!v || !v.watch.length) return;
+      setChecking(true);
+      try {
+        const added = await intakeCheck(v);
+        if (added > 0) {
+          if (v.shared) await syncNow();
+          await load(v.project, true);
+        }
+      } catch (err) {
+        if (!quiet) setError(String(err));
+      } finally {
+        setChecking(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [load, syncNow],
+  );
+
+  // Every 5 minutes while the app is open, plus once when the project opens.
+  useEffect(() => {
+    if (!intakeConn.connected || !vault?.watch.length) return;
+    void checkIntake(true);
+    const timer = setInterval(() => void checkIntake(true), INTAKE_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [intakeConn.connected, vault?.project, vault?.watch.length, checkIntake]);
+
+  async function classify() {
+    const v = vaultRef.current;
+    if (!v || classifying) return;
+    setClassifying(true);
+    setClassifyOutput([]);
+    if (tab === "intake") setSelected(INTAKE_SETTINGS);
+    const stop = await listen<string>("classify-output", (e) => setClassifyOutput((o) => [...o, e.payload]));
+    try {
+      const code = await runClassify(v, classifyCommand);
+      setClassifyOutput((o) => [...o, code === 0 ? "Done." : `The AI command exited with code ${code}.`]);
+    } catch (err) {
+      setClassifyOutput((o) => [...o, String(err)]);
+    } finally {
+      stop();
+      setClassifying(false);
+      if (v.shared) await syncNow();
+      await load(v.project, true);
+    }
+  }
+
   async function removeEntry(doc: Doc) {
     const v = vaultRef.current;
     if (!v) return;
@@ -428,13 +511,22 @@ export function App() {
 
   const doc = vault.docs.find((d) => d.rel === selected && tabOf(d.kind) === tab && d.kind !== "topic") ?? null;
   const proposed = waiting.length;
-  const isList = tab === "requirement";
+  const intakeWaiting = vault.docs.filter((d) => d.kind === "intake" && d.data.status === "waiting").length;
+  const bugsOpen = vault.docs.filter((d) => d.kind === "bug" && d.data.status !== "fixed").length;
+  const jump = (id: string) => void go(vault.docs.find((d) => d.data.id === id)?.rel ?? selected);
+  const isList = tab === "requirement" || tab === "intake" || tab === "bugs";
 
   async function openTab(next: Tab) {
     if (!(await confirmLeave())) return;
     setTab(next);
     const docs = vault!.docs.filter((d) => tabOf(d.kind) === next && d.kind !== "topic");
     const last = lastInTab.current.get(next);
+    if (next === "intake") {
+      // The settings panel until an email is picked; also when there's nothing waiting.
+      const pick = docs.find((d) => d.rel === last && d.data.status === "waiting") ?? docs.find((d) => d.data.status === "waiting");
+      setSelected(pick?.rel ?? INTAKE_SETTINGS);
+      return;
+    }
     setSelected(docs.find((d) => d.rel === last)?.rel ?? docs[0]?.rel ?? null);
   }
 
@@ -456,6 +548,8 @@ export function App() {
             >
               {t.label}
               {t.tab === "requirement" && proposed > 0 && <span className="count">{proposed}</span>}
+              {t.tab === "intake" && intakeWaiting > 0 && <span className="count">{intakeWaiting}</span>}
+              {t.tab === "bugs" && bugsOpen > 0 && <span className="count">{bugsOpen}</span>}
             </button>
           ))}
         </nav>
@@ -513,6 +607,27 @@ export function App() {
       <div className={`body ${isList ? "with-list" : ""}`}>
         {isList && (
           <aside className="list">
+            {tab === "intake" && (
+              <IntakeList
+                vault={vault}
+                selected={selected}
+                onSelect={(rel) => void go(rel)}
+                connected={intakeConn.connected}
+                checking={checking}
+                classifying={classifying}
+                onCheck={() => void checkIntake()}
+                onClassify={() => void classify()}
+              />
+            )}
+            {tab === "bugs" && (
+              <BugList
+                vault={vault}
+                selected={selected}
+                onSelect={(rel) => void go(rel)}
+                onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
+                onAdd={() => run(async () => (await createItem(vault, "bug")).rel)}
+              />
+            )}
             {tab === "requirement" && (
               <RequirementList
                 key={vault.project}
@@ -579,7 +694,45 @@ export function App() {
               {error}
             </p>
           )}
-          {doc ? (
+          {tab === "intake" && (!doc || selected === INTAKE_SETTINGS) ? (
+            <IntakeSettings
+              vault={vault}
+              connection={intakeConn}
+              onConnect={async (email, password) => {
+                try {
+                  setError(null);
+                  setIntakeConn(await intakeConnect(email, password));
+                } catch (err) {
+                  setError(String(err));
+                }
+              }}
+              onDisconnect={async () => {
+                await intakeDisconnect();
+                setIntakeConn({ connected: false });
+              }}
+              onSaveWatch={(watch) => run(() => saveWatch(vault, watch))}
+              command={classifyCommand}
+              onCommand={(c) => {
+                setClassifyCommand(c);
+                storage((s) => s.setItem(CLASSIFY_COMMAND, c));
+              }}
+              output={classifyOutput}
+              classifying={classifying}
+            />
+          ) : doc?.kind === "intake" ? (
+            <IntakeView key={doc.rel} doc={doc} onJump={jump} />
+          ) : doc?.kind === "bug" ? (
+            <>
+              <BugHeader
+                key={doc.rel}
+                doc={doc}
+                onChange={(data) => update(doc.rel, { data })}
+                onJump={jump}
+                saveBar={<SaveBar dirty={dirty.has(doc.rel)} onSave={() => void save(doc.rel)} />}
+              />
+              <Editor key={`${doc.rel}:${generation}`} value={doc.body} onChange={(body) => update(doc.rel, { body })} />
+            </>
+          ) : doc ? (
             <>
               <Header
                 key={doc.rel}

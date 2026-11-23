@@ -3,6 +3,10 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
+  classifyIntake,
+  openBugs,
+  resolveBug,
+  waitingIntake,
   acknowledgeChanges,
   answerQuestion,
   changeTable,
@@ -91,6 +95,12 @@ only when an approved requirement explicitly states it. Anything else is a chang
    rationale that work the answer in, and wait again with the returned waitCommand.
 When the user says they are working on an area (for example "the UI"), call charter_start_work right away with the
 matching topics from charter_get_scope, before any specific task, and run its watchCommand in the background.
+Intake (emails from clients): when asked to classify intake, call charter_list_intake, then charter_classify_intake
+once per item. No inference: it's a bug only if the email reports something not working as an approved requirement
+states (cite it and quote the sentence); anything asking to change or add what no requirement states is a
+change_request; anything else (thanks, scheduling) is no_action. Never change code while classifying.
+Bugs: charter_list_bugs gives the open bugs to fix; fixing one is in scope because it restores the cited requirement.
+After fixing, call charter_resolve_bug.
 Never edit .charter/ directly; the user approves scope in the Charter app.`;
 
 function text(value: unknown) {
@@ -334,6 +344,123 @@ export function createServer(vaultPath?: string): McpServer {
           report: `${cr.id} revised (revision ${cr.revision}) and back with the reviewer.`,
           waitCommand: waitCommand(vault.dir, cr.id),
         };
+      }),
+  );
+
+  server.registerTool(
+    "charter_list_intake",
+    {
+      title: "List waiting intake emails",
+      description: "Emails from watched senders waiting to be classified (REQ-029-f0w), with their text.",
+      inputSchema: {},
+    },
+    () =>
+      withVault(async (vault) => ({
+        waiting: waitingIntake(vault).map((i) => ({ id: i.data.id, from: i.data.from, date: i.data.date, subject: i.data.title, text: i.body.trim() })),
+        topics: vault.topics.map((t) => ({ id: t.data.id, title: t.data.title, ...(t.data.parent ? { parent: t.data.parent } : {}) })),
+        next: "For each item call charter_classify_intake. Check approved requirements with charter_get_scope / charter_get_requirement first.",
+      })),
+  );
+
+  server.registerTool(
+    "charter_classify_intake",
+    {
+      title: "Classify one intake email",
+      description:
+        "File a waiting intake email as a change request (asks to change or add what no approved requirement states), " +
+        "a bug (something not working as an approved requirement states: cite it and quote the sentence), or no action.",
+      inputSchema: {
+        id: z.string().describe("Intake item id (INT-...)"),
+        kind: z.enum(["change_request", "bug", "no_action"]),
+        title: z.string().min(3).optional().describe("Change request or bug title"),
+        details: z.string().min(3).describe("change_request: what is asked, as the request's rationale. bug: what's wrong. no_action: why"),
+        topic: z.string().optional().describe("change_request: existing topic id"),
+        new_topic_title: z.string().optional(),
+        new_topic_description: z.string().optional(),
+        new_topic_parent: z.string().optional(),
+        affects: z.array(z.string()).optional().describe("change_request: requirement ids it would change"),
+        requirement: z.string().optional().describe("bug: the approved requirement it breaks"),
+        quote: z.string().optional().describe("bug: the sentence of that requirement that isn't met, copied exactly"),
+      },
+    },
+    (input) =>
+      withVault(async (vault) => {
+        const by = `${await identity(vault.dir)}'s assistant`;
+        const need = (v: string | undefined, name: string) => {
+          if (!v) throw new Error(`${name} is required for ${input.kind}.`);
+          return v;
+        };
+        const result =
+          input.kind === "change_request"
+            ? await classifyIntake(
+                vault,
+                input.id,
+                {
+                  kind: "change_request",
+                  title: need(input.title, "title"),
+                  rationale: input.details,
+                  affects: input.affects,
+                  topic: input.topic,
+                  newTopic: input.new_topic_title
+                    ? { title: input.new_topic_title, description: need(input.new_topic_description, "new_topic_description"), ...(input.new_topic_parent ? { parent: input.new_topic_parent } : {}) }
+                    : undefined,
+                },
+                by,
+              )
+            : input.kind === "bug"
+              ? await classifyIntake(
+                  vault,
+                  input.id,
+                  { kind: "bug", title: need(input.title, "title"), description: input.details, requirement: need(input.requirement, "requirement"), quote: need(input.quote, "quote") },
+                  by,
+                )
+              : await classifyIntake(vault, input.id, { kind: "no_action", reason: input.details }, by);
+        if (isShared(vault.dir)) await syncVault(vault.dir).catch(() => undefined);
+        return result;
+      }),
+  );
+
+  server.registerTool(
+    "charter_list_bugs",
+    {
+      title: "List open bugs",
+      description: "Open bugs to fix, each with the approved requirement it breaks and the sentence not met (REQ-029-f0w).",
+      inputSchema: {},
+    },
+    () =>
+      withVault(async (vault) => ({
+        open: openBugs(vault).map((b) => {
+          const req = vault.requirements.find((r) => r.data.id === b.data.requirement);
+          return {
+            id: b.data.id,
+            title: b.data.title,
+            description: b.body.trim(),
+            requirement: b.data.requirement,
+            requirementTitle: req?.data.title,
+            quote: b.data.quote,
+            reportedBy: b.data.reported_by,
+          };
+        }),
+        next: "Fix each so the cited requirement holds again, then call charter_resolve_bug.",
+      })),
+  );
+
+  server.registerTool(
+    "charter_resolve_bug",
+    {
+      title: "Mark a bug fixed",
+      description: "After fixing a bug, record it as fixed with a summary (and commit, if any).",
+      inputSchema: {
+        id: z.string().describe("Bug id (BUG-...)"),
+        summary: z.string().min(3).describe("What was fixed"),
+        commit: z.string().optional(),
+      },
+    },
+    ({ id, summary, commit }) =>
+      withVault(async (vault) => {
+        const bug = await resolveBug(vault, id, { summary, commit, fixedBy: `${await identity(vault.dir)}'s assistant` });
+        if (isShared(vault.dir)) await syncVault(vault.dir).catch(() => undefined);
+        return bug;
       }),
   );
 

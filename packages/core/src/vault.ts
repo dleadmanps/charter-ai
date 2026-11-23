@@ -38,13 +38,15 @@ async function readFolder<T extends { id: string }>(dir: string): Promise<VaultD
 /** Load every document in a vault. `dir` is the `.charter` directory itself. */
 export async function loadVault(dir: string): Promise<Vault> {
   const config = parse(await readFile(join(dir, "charter.yaml"), "utf8")) as VaultConfig;
-  const [prd, brd, requirements, exclusions, changes, topics] = await Promise.all([
+  const [prd, brd, requirements, exclusions, changes, topics, intake, bugs] = await Promise.all([
     readOptionalDoc<Record<string, unknown>>(join(dir, "prd.md")),
     readOptionalDoc<Record<string, unknown>>(join(dir, "brd.md")),
     readFolder(join(dir, "requirements")),
     readFolder(join(dir, "exclusions")),
     readFolder(join(dir, "changes")),
     readFolder(join(dir, "topics")),
+    readFolder(join(dir, "intake")),
+    readFolder(join(dir, "bugs")),
   ]);
   return {
     dir,
@@ -55,6 +57,8 @@ export async function loadVault(dir: string): Promise<Vault> {
     exclusions: exclusions as Vault["exclusions"],
     changes: changes as Vault["changes"],
     topics: topics as Vault["topics"],
+    intake: intake as Vault["intake"],
+    bugs: bugs as Vault["bugs"],
   };
 }
 

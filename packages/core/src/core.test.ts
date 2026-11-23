@@ -7,6 +7,11 @@ import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
   checkChange,
+  classifyIntake,
+  openBugs,
+  readIntakeConfig,
+  resolveBug,
+  waitingIntake,
   connectAi,
   publishVault,
   setupProject,
@@ -455,4 +460,65 @@ test("setup: without Charter's location the AI connection is left for later", as
     assert.deepEqual(gitOut(project, "ls-files").split("\n"), [".gitignore"]);
     assert.deepEqual(await connectAi(project, "/c/cli.js"), ["Added the Charter MCP server to .mcp.json", "Added Charter's rules to CLAUDE.md"]);
   });
+});
+
+async function intakeItem(dir: string, id: string, subject: string, body: string) {
+  await mkdir(join(dir, "intake"), { recursive: true });
+  await writeFile(
+    join(dir, "intake", `${id}.md`),
+    renderFrontmatter(
+      { id, title: subject, from: "client@acme.test", date: "2026-11-23T09:00:00Z", message_id: `<${id}@acme.test>`, status: "waiting" },
+      body,
+    ),
+  );
+}
+
+test("intake: classified emails become change requests, bugs or no action, once", async () => {
+  const { dir } = await fixture();
+  await intakeItem(dir, "INT-aaa", "Can we export tasks?", "Please add CSV export.");
+  await intakeItem(dir, "INT-bbb", "Completing is broken", "I tick a task and it stays open.");
+  await intakeItem(dir, "INT-ccc", "Thanks!", "Great work.");
+  let vault = await loadVault(dir);
+  assert.deepEqual(waitingIntake(vault).map((i) => i.data.id), ["INT-aaa", "INT-bbb", "INT-ccc"]);
+
+  const cr = await classifyIntake(vault, "INT-aaa", { kind: "change_request", title: "CSV export", rationale: "Export tasks as CSV.", topic: "TOP-001" }, "Dana's assistant");
+  assert.equal(cr.status, "change_request");
+  vault = await loadVault(dir);
+  const filed = vault.changes.find((c) => c.data.id === cr.result)!;
+  assert.equal(filed.data.status, "proposed");
+  assert.equal(filed.data.requested_by, "client@acme.test");
+  assert.equal(filed.data.intake, "INT-aaa");
+
+  // A bug must cite an approved requirement and quote it exactly.
+  const bug = { kind: "bug" as const, title: "Completing doesn't stick", description: "Ticked tasks stay open." };
+  await assert.rejects(classifyIntake(vault, "INT-bbb", { ...bug, requirement: "REQ-002", quote: "Tasks can carry tags." }, "x"), /not an approved requirement/);
+  await assert.rejects(classifyIntake(vault, "INT-bbb", { ...bug, requirement: "REQ-001", quote: "tasks can fly" }, "x"), /copied exactly/);
+  const b = await classifyIntake(vault, "INT-bbb", { ...bug, requirement: "REQ-001", quote: "Users can create a task with a title and mark it complete." }, "x");
+  assert.match(b.result!, /^BUG-001$/);
+
+  await classifyIntake(vault, "INT-ccc", { kind: "no_action", reason: "A thank-you." }, "x");
+  await assert.rejects(classifyIntake(vault, "INT-ccc", { kind: "no_action", reason: "again" }, "x"), /already classified/);
+
+  vault = await loadVault(dir);
+  assert.deepEqual(waitingIntake(vault), []);
+  assert.deepEqual(vault.intake.map((i) => [i.data.id, i.data.status, i.data.result]), [
+    ["INT-aaa", "change_request", cr.result],
+    ["INT-bbb", "bug", "BUG-001"],
+    ["INT-ccc", "no_action", undefined],
+  ]);
+  assert.match(vault.intake[2].body, /No action: A thank-you\./);
+
+  assert.deepEqual(openBugs(vault).map((x) => x.data.id), ["BUG-001"]);
+  await resolveBug(vault, "BUG-001", { summary: "Saved the completed flag.", fixedBy: "Dana", commit: "abc123" });
+  vault = await loadVault(dir);
+  assert.deepEqual(openBugs(vault), []);
+  assert.equal(vault.bugs[0].data.fix_summary, "Saved the completed flag.");
+  await assert.rejects(resolveBug(vault, "BUG-001", { summary: "again", fixedBy: "Dana" }), /already fixed/);
+});
+
+test("intake: the watch list is read from intake.yaml", async () => {
+  const { dir } = await fixture();
+  assert.deepEqual(await readIntakeConfig(dir), { watch: [] });
+  await writeFile(join(dir, "intake.yaml"), "watch:\n  - client@acme.test\n  - boss@acme.test\n");
+  assert.deepEqual(await readIntakeConfig(dir), { watch: ["client@acme.test", "boss@acme.test"] });
 });
