@@ -72,3 +72,11 @@ export async function initVault(projectDir: string, name: string): Promise<strin
   }
   return dir;
 }
+
+/** "Topic › Sub-topic" for a sub-topic, or just the topic title. */
+export function topicPath(vault: Vault, id: string): string | undefined {
+  const t = vault.topics.find((x) => x.data.id === id);
+  if (!t) return undefined;
+  const parent = t.data.parent ? vault.topics.find((x) => x.data.id === t.data.parent) : undefined;
+  return parent ? `${parent.data.title} › ${t.data.title}` : t.data.title;
+}

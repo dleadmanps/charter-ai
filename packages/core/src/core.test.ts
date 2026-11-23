@@ -17,6 +17,7 @@ import {
   proposeChange,
   renderFrontmatter,
   shareVault,
+  topicPath,
   syncVault,
   waitForDecision,
 } from "./index.js";
@@ -237,4 +238,21 @@ test("concurrent proposals get distinct ids", async () => {
   ]);
   assert.notEqual(a.id, b.id);
   assert.deepEqual([a.id, b.id].sort(), ["CR-001", "CR-002"]);
+});
+
+test("sub-topics: one level deep, proposals can target or create them", async () => {
+  const dir = (await fixture()).dir;
+  await writeFile(join(dir, "topics", "TOP-002.md"), renderFrontmatter({ id: "TOP-002", title: "Editing", parent: "TOP-001" }, "Changing tasks."));
+  const vault = await loadVault(dir);
+  assert.equal(topicPath(vault, "TOP-002"), "Tasks › Editing");
+  assert.equal(topicPath(vault, "TOP-001"), "Tasks");
+  const base = { title: "Rename tasks", rationale: "Edit a task title.", requestedBy: "a" };
+  assert.equal((await proposeChange(vault, { ...base, topic: "TOP-002" })).topic, "TOP-002");
+  const sub = await proposeChange(vault, { ...base, newTopic: { title: "Due dates", description: "Dates.", parent: "TOP-001" } });
+  assert.equal(sub.new_topic?.parent, "TOP-001");
+  await assert.rejects(
+    proposeChange(vault, { ...base, newTopic: { title: "Deeper", description: "x", parent: "TOP-002" } }),
+    /one level deep. Use its parent TOP-001/,
+  );
+  await assert.rejects(proposeChange(vault, { ...base, newTopic: { title: "X", description: "x", parent: "TOP-404" } }), /Unknown parent/);
 });

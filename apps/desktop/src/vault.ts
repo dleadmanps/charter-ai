@@ -121,9 +121,9 @@ export async function createItem(vault: Vault, kind: "requirement" | "exclusion"
 }
 
 /** Create a parent topic for requirements. */
-export async function createTopic(vault: Vault, title: string, description = ""): Promise<Doc> {
+export async function createTopic(vault: Vault, title: string, description = "", parent?: string): Promise<Doc> {
   const id = nextId("TOP", itemsOf(vault, "topic"), vault.shared ? idSuffix() : undefined);
-  const data: Meta = { id, title };
+  const data: Meta = { id, title, ...(parent ? { parent } : {}) };
   const doc: Doc = { rel: `topics/${id}.md`, kind: "topic", data, body: description };
   await write(vault.dir, doc.rel, renderFrontmatter(data, description), true);
   vault.docs.push(doc);
@@ -151,18 +151,31 @@ export function topicsOf(vault: Vault): Doc[] {
   return vault.docs.filter((d) => d.kind === "topic");
 }
 
+/** "Topic › Sub-topic" for a sub-topic, or the topic title. */
+export function topicPath(vault: Vault, topic: Doc): string {
+  const parent = typeof topic.data.parent === "string" ? vault.docs.find((d) => d.kind === "topic" && d.data.id === topic.data.parent) : undefined;
+  const own = String(topic.data.title ?? topic.data.id);
+  return parent ? `${String(parent.data.title ?? parent.data.id)} › ${own}` : own;
+}
+
+/** Topics in tree order: each top-level topic followed by its sub-topics. */
+export function topicsInOrder(vault: Vault): Doc[] {
+  const all = topicsOf(vault);
+  return all.filter((t) => !t.data.parent).flatMap((t) => [t, ...all.filter((s) => s.data.parent === t.data.id)]);
+}
+
 /**
  * Approving a change request is what widens scope: the CR is marked approved and
  * a new approved requirement is created from it, so the MCP gate now lets it through.
  */
 export async function approveChange(vault: Vault, cr: Doc): Promise<Doc> {
   // File the new requirement under the request's topic, creating the topic it proposed if needed.
-  const proposedTopic = cr.data.new_topic as { title?: string; description?: string } | undefined;
+  const proposedTopic = cr.data.new_topic as { title?: string; description?: string; parent?: string } | undefined;
   const topic =
     typeof cr.data.topic === "string"
       ? cr.data.topic
       : proposedTopic?.title
-        ? (await createTopic(vault, proposedTopic.title, proposedTopic.description ?? "")).data.id
+        ? (await createTopic(vault, proposedTopic.title, proposedTopic.description ?? "", proposedTopic.parent)).data.id
         : undefined;
   const req = await createItem(
     vault,

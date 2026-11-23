@@ -46,7 +46,8 @@ only when an approved requirement explicitly states it. Anything else is a chang
    No requirement states it? Call with just the description. \`candidates\` only help you find one to cite.
 2. in_scope: build only what the quoted text states, then call charter_link_work. Nothing beyond the quote.
 3. Anything else (not_covered, conflicts_with_exclusion): call charter_propose_change with the conflict and its
-   parent topic (an existing topic from charter_get_scope; a new topic only when none fits), and
+   parent topic, most specific first: an existing sub-topic that fits, else an existing topic, else a new
+   sub-topic under an existing topic (new_topic_parent), else a new topic. Then
    show the user ONLY its \`report\` field, verbatim. No other explanation. Merge several into one table.
    A bug fix needs no change request only when it restores behaviour an approved requirement states: cite it.
 4. Wait for the decision: run \`waitCommand\` as a background command if your client wakes you when it exits
@@ -111,12 +112,23 @@ export function createServer(vaultPath?: string): McpServer {
         const known = new Set(vault.topics.map((t) => t.data.id));
         return {
         project: vault.config.name,
-        topics: vault.topics.map((t) => ({
-          id: t.data.id,
-          title: t.data.title,
-          description: t.body.trim(),
-          requirements: approved.filter((r) => r.data.topic === t.data.id).map(summary),
-        })),
+        // Top-level topics, each with its sub-topics nested (one level deep).
+        topics: vault.topics
+          .filter((t) => !t.data.parent)
+          .map((t) => ({
+            id: t.data.id,
+            title: t.data.title,
+            description: t.body.trim(),
+            requirements: approved.filter((r) => r.data.topic === t.data.id).map(summary),
+            subtopics: vault.topics
+              .filter((s) => s.data.parent === t.data.id)
+              .map((s) => ({
+                id: s.data.id,
+                title: s.data.title,
+                description: s.body.trim(),
+                requirements: approved.filter((r) => r.data.topic === s.data.id).map(summary),
+              })),
+          })),
         unfiledRequirements: approved.filter((r) => !r.data.topic || !known.has(r.data.topic)).map(summary),
         exclusions: vault.exclusions.map((e) => ({ id: e.data.id, title: e.data.title })),
         openChangeRequests: vault.changes
@@ -182,9 +194,13 @@ export function createServer(vaultPath?: string): McpServer {
         topic: z.string().optional().describe("Existing parent topic id (TOP-xxx) this change belongs under"),
         new_topic_title: z.string().optional().describe("Only when no existing topic fits: title of a new parent topic"),
         new_topic_description: z.string().optional().describe("One line describing the new topic"),
+        new_topic_parent: z
+          .string()
+          .optional()
+          .describe("To make the new topic a sub-topic: the existing top-level topic id it goes under"),
       },
     },
-    ({ title, rationale, affects, request, conflict, topic, new_topic_title, new_topic_description }) =>
+    ({ title, rationale, affects, request, conflict, topic, new_topic_title, new_topic_description, new_topic_parent }) =>
       withVault(async (vault) => {
         const cr = await proposeChange(vault, {
           title,
@@ -192,7 +208,11 @@ export function createServer(vaultPath?: string): McpServer {
           affects,
           topic,
           newTopic: new_topic_title
-            ? { title: new_topic_title, description: new_topic_description?.trim() || new_topic_title }
+            ? {
+                title: new_topic_title,
+                description: new_topic_description?.trim() || new_topic_title,
+                ...(new_topic_parent ? { parent: new_topic_parent } : {}),
+              }
             : undefined,
           requestedBy: `${await identity(vault.dir)}'s assistant`,
         });

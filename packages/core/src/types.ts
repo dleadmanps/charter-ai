@@ -38,16 +38,20 @@ export interface RequirementMeta {
   topic?: string;
 }
 
-/** A parent grouping of requirements, e.g. "Desktop app". */
+/** A parent grouping of requirements, e.g. "Desktop app". With `parent`, it is a sub-topic (one level deep). */
 export interface TopicMeta {
   id: string;
   title: string;
+  /** Parent topic id: set only on sub-topics. */
+  parent?: string;
 }
 
 /** A topic a change request proposes to create when no existing one fits. */
 export interface NewTopic {
   title: string;
   description: string;
+  /** Existing top-level topic to create this under, as a sub-topic. */
+  parent?: string;
 }
 
 /** Something the project has explicitly decided NOT to do. */

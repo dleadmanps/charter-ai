@@ -49,6 +49,12 @@ async function writeProposal(vault: Vault, input: ProposeChangeInput): Promise<C
   if (input.topic && !vault.topics.some((t) => t.data.id === input.topic)) {
     throw new Error(`Unknown topic ${input.topic}. Use an existing topic id or propose a new topic.`);
   }
+  const parent = input.newTopic?.parent;
+  if (parent) {
+    const p = vault.topics.find((t) => t.data.id === parent);
+    if (!p) throw new Error(`Unknown parent topic ${parent}.`);
+    if (p.data.parent) throw new Error(`${parent} is already a sub-topic; sub-topics are one level deep. Use its parent ${p.data.parent}.`);
+  }
   const dir = join(vault.dir, "changes");
   const id = nextId("CR", [...vault.changes, ...(await idsOnDisk(dir))], isShared(vault.dir) ? idSuffix() : undefined);
   const meta: ChangeRequestMeta = {

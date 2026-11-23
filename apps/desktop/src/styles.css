@@ -534,3 +534,8 @@ select {
   padding: 2px 0 4px;
   margin-bottom: 8px;
 }
+
+/* Sub-topics nest one level under their topic (REQ-019-y0s) */
+.topic.depth-1 {
+  margin-left: 14px;
+}

@@ -18,6 +18,8 @@ import {
   saveDoc,
   shareVault,
   syncVault,
+  topicPath,
+  topicsInOrder,
   topicsOf,
   type Doc,
   type DocKind,
@@ -233,6 +235,10 @@ export function App() {
       setError(`"${label(doc)}" still has requirements. Move them to another topic first.`);
       return;
     }
+    if (doc.kind === "topic" && v.docs.some((d) => d.kind === "topic" && d.data.parent === doc.data.id)) {
+      setError(`"${label(doc)}" still has sub-topics. Remove or move them first.`);
+      return;
+    }
     const name = `${doc.data.id ?? ""} "${label(doc)}"`.trim();
     const inScope = doc.kind === "requirement" && (doc.data.status === "approved" || doc.data.status === "done");
     const ok = await ask(
@@ -416,7 +422,11 @@ export function App() {
               <Header
                 key={doc.rel}
                 doc={doc}
-                topics={topicsOf(vault)}
+                topics={topicsInOrder(vault).map((tp) => ({ id: String(tp.data.id), label: topicPath(vault, tp) }))}
+                topicLabel={(id) => {
+                  const tp = topicsOf(vault).find((x) => x.data.id === id);
+                  return tp ? topicPath(vault, tp) : id;
+                }}
                 onCreateTopic={async (title) => {
                   try {
                     await flush();
@@ -443,9 +453,25 @@ export function App() {
       {menu && (
         <div
           className="context-menu"
-          style={{ left: Math.min(menu.x, window.innerWidth - 176), top: Math.min(menu.y, window.innerHeight - 84) }}
+          style={{ left: Math.min(menu.x, window.innerWidth - 176), top: Math.min(menu.y, window.innerHeight - 120) }}
           role="menu"
         >
+          {menu.doc.kind === "topic" && !menu.doc.data.parent && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const parent = menu.doc;
+                setMenu(null);
+                void run(async () => {
+                  const sub = await createTopic(vault, "New sub-topic", "", String(parent.data.id));
+                  setRenaming(sub.rel);
+                });
+              }}
+            >
+              New sub-topic
+            </button>
+          )}
           {menu.doc.kind === "topic" && (
             <button
               type="button"
@@ -455,7 +481,7 @@ export function App() {
                 setRenaming(menu.doc.rel);
               }}
             >
-              Rename topic
+              {menu.doc.data.parent ? "Rename sub-topic" : "Rename topic"}
             </button>
           )}
           <button
@@ -477,7 +503,8 @@ export function App() {
 
 function Header(props: {
   doc: Doc;
-  topics: Doc[];
+  topics: { id: string; label: string }[];
+  topicLabel: (id: string) => string;
   onCreateTopic: (title: string) => void;
   onChange: (data: Meta) => void;
   onApprove: () => void;
@@ -562,7 +589,11 @@ function Header(props: {
               <TopicPicker
                 topics={props.topics}
                 value={typeof doc.data.topic === "string" ? doc.data.topic : ""}
-                proposedNew={(doc.data.new_topic as { title?: string } | undefined)?.title}
+                proposedNew={(() => {
+                  const nt = doc.data.new_topic as { title?: string; parent?: string } | undefined;
+                  if (!nt?.title) return undefined;
+                  return nt.parent ? `${props.topicLabel(nt.parent)} › ${nt.title}` : nt.title;
+                })()}
                 onPick={(topic) => props.onChange({ topic, new_topic: undefined })}
                 onNew={(title) => props.onChange({ topic: undefined, new_topic: { title, description: "" } })}
               />
@@ -708,7 +739,7 @@ function JoinVault(props: { onJoin: (url: string, parent: string) => void }) {
 
 /** Topic selector. Choosing "New topic…" asks for a title inline. */
 function TopicPicker(props: {
-  topics: Doc[];
+  topics: { id: string; label: string }[];
   value: string;
   /** Title of a new topic a change request proposes (created on approval). */
   proposedNew?: string;
@@ -763,8 +794,8 @@ function TopicPicker(props: {
         {(props.allowUnfiled || (!props.value && !props.proposedNew)) && <option value="">Unfiled</option>}
         {props.proposedNew && <option value="__proposed">New: {props.proposedNew}</option>}
         {props.topics.map((t) => (
-          <option key={t.rel} value={String(t.data.id)}>
-            {label(t)}
+          <option key={t.id} value={t.id}>
+            {t.label}
           </option>
         ))}
         <option value="__create">New topic…</option>
@@ -821,11 +852,29 @@ function RequirementList(props: {
     .sort((a, b) => Number(isOpen(b)) - Number(isOpen(a)) || String(b.data.id).localeCompare(String(a.data.id)));
   const waitingCount = changes.filter(isOpen).length;
 
-  type Group = { key: string; topic: Doc | null; title: string; note?: string; all: Doc[]; always: boolean; onAdd?: () => void };
+  type Group = {
+    key: string;
+    topic: Doc | null;
+    title: string;
+    note?: string;
+    all: Doc[];
+    always: boolean;
+    onAdd?: () => void;
+    children?: Group[];
+  };
+  const topicGroup = (t: Doc): Group => ({
+    key: t.rel,
+    topic: t,
+    title: label(t),
+    all: requirements.filter((r) => r.data.topic === t.data.id),
+    always: true,
+    // Sub-topics nest one level under their topic (REQ-019-y0s).
+    children: t.data.parent ? undefined : topics.filter((s) => s.data.parent === t.data.id).map(topicGroup),
+  });
   const groups: Group[] = [
     // Change requests are always first.
     { key: "__changes", topic: null, title: "Change requests", note: waitingCount ? `${waitingCount} waiting` : undefined, all: changes, always: true },
-    ...topics.map((t) => ({ key: t.rel, topic: t as Doc | null, title: label(t), all: requirements.filter((r) => r.data.topic === t.data.id), always: true })),
+    ...topics.filter((t) => !t.data.parent).map(topicGroup),
     {
       key: "__unfiled",
       topic: null,
@@ -843,10 +892,86 @@ function RequirementList(props: {
       onAdd: props.onAddExclusion,
     },
   ];
-  const visible = groups
-    .map((g) => ({ ...g, shown: g.title.toLowerCase().includes(q) ? g.all : g.all.filter(matches) }))
+
+  type Shown = Group & { shown: Doc[]; kids: Shown[]; total: number };
+  const filterGroup = (g: Group, parentMatched = false): Shown | null => {
+    const matched = parentMatched || g.title.toLowerCase().includes(q);
+    const shown = matched ? g.all : g.all.filter(matches);
+    const kids = (g.children ?? []).flatMap((c) => filterGroup(c, matched) ?? []);
+    const total = shown.length + kids.reduce((n, k) => n + k.total, 0);
     // Empty groups stay visible when not searching if they are permanent or real topics (so they can be removed).
-    .filter((g) => g.shown.length > 0 || (!q && g.always));
+    if (total === 0 && !(!q && g.always)) return null;
+    return { ...g, shown, kids, total };
+  };
+  const visible = groups.flatMap((g) => filterGroup(g) ?? []);
+
+  const toggle = (key: string) =>
+    setToggled((c) => {
+      const next = new Set(c);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const renderGroup = (g: Shown, depth: number) => {
+    const renamingChild = g.kids.some((k) => k.topic && k.topic.rel === props.renaming);
+    const open = q !== "" || renamingChild || (g.key === "__changes") !== toggled.has(g.key);
+    return (
+      <div key={g.key} className={`topic depth-${depth} ${g.key === "__changes" ? "changes-group" : ""}`}>
+        {g.topic && props.renaming === g.topic.rel ? (
+          <input
+            className="topic-rename"
+            autoFocus
+            defaultValue={g.title}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") props.onRename(g.topic!.rel, e.currentTarget.value);
+              if (e.key === "Escape") props.onRename(g.topic!.rel, "");
+            }}
+            onBlur={(e) => props.onRename(g.topic!.rel, e.currentTarget.value)}
+          />
+        ) : (
+          <div className="topic-row">
+            <button
+              type="button"
+              className="topic-heading"
+              aria-expanded={open}
+              onClick={() => toggle(g.key)}
+              onContextMenu={(e) => {
+                if (!g.topic) return;
+                e.preventDefault();
+                props.onMenu(g.topic, e.clientX, e.clientY);
+              }}
+            >
+              <span className="caret">{open ? "▾" : "▸"}</span>
+              <span className="title">{g.title}</span>
+              <span className="muted small">{g.note ?? g.total}</span>
+            </button>
+            {g.onAdd && (
+              <button type="button" className="add" title="New exclusion" onClick={g.onAdd}>
+                +
+              </button>
+            )}
+          </div>
+        )}
+        {open && g.total === 0 && (
+          <p className="muted small empty-group">
+            {g.key === "__changes" ? "None yet. AI assistants file these for out-of-scope work." : "Empty."}
+          </p>
+        )}
+        {open && g.kids.map((k) => renderGroup(k, depth + 1))}
+        {open &&
+          g.shown.map((d) => (
+            <EntryItem
+              key={d.rel}
+              doc={d}
+              selected={d.rel === props.selected}
+              onSelect={() => props.onSelect(d.rel)}
+              onMenu={(x, y) => props.onMenu(d, x, y)}
+            />
+          ))}
+      </div>
+    );
+  };
 
   return (
     <section>
@@ -864,70 +989,7 @@ function RequirementList(props: {
         onChange={(e) => setQuery(e.target.value)}
       />
       {visible.length === 0 && <p className="muted small">No matches.</p>}
-      {visible.map((g) => {
-        const open = q !== "" || (g.key === "__changes") !== toggled.has(g.key);
-        return (
-          <div key={g.key} className={`topic ${g.key === "__changes" ? "changes-group" : ""}`}>
-            {g.topic && props.renaming === g.topic.rel ? (
-              <input
-                className="topic-rename"
-                autoFocus
-                defaultValue={g.title}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") props.onRename(g.topic!.rel, e.currentTarget.value);
-                  if (e.key === "Escape") props.onRename(g.topic!.rel, "");
-                }}
-                onBlur={(e) => props.onRename(g.topic!.rel, e.currentTarget.value)}
-              />
-            ) : (
-              <div className="topic-row">
-              <button
-                type="button"
-                className="topic-heading"
-                aria-expanded={open}
-                onClick={() =>
-                  setToggled((c) => {
-                    const next = new Set(c);
-                    if (next.has(g.key)) next.delete(g.key);
-                    else next.add(g.key);
-                    return next;
-                  })
-                }
-                onContextMenu={(e) => {
-                  if (!g.topic) return;
-                  e.preventDefault();
-                  props.onMenu(g.topic, e.clientX, e.clientY);
-                }}
-              >
-                <span className="caret">{open ? "▾" : "▸"}</span>
-                <span className="title">{g.title}</span>
-                <span className="muted small">{g.note ?? g.shown.length}</span>
-              </button>
-              {g.onAdd && (
-                <button type="button" className="add" title="New exclusion" onClick={g.onAdd}>
-                  +
-                </button>
-              )}
-              </div>
-            )}
-            {open && g.shown.length === 0 && (
-              <p className="muted small empty-group">
-                {g.key === "__changes" ? "None yet. AI assistants file these for out-of-scope work." : "Empty."}
-              </p>
-            )}
-            {open &&
-              g.shown.map((d) => (
-                <EntryItem
-                  key={d.rel}
-                  doc={d}
-                  selected={d.rel === props.selected}
-                  onSelect={() => props.onSelect(d.rel)}
-                  onMenu={(x, y) => props.onMenu(d, x, y)}
-                />
-              ))}
-          </div>
-        );
-      })}
+      {visible.map((g) => renderGroup(g, 0))}
     </section>
   );
 }
