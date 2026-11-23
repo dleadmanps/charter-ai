@@ -766,3 +766,12 @@ input.short {
   background: var(--ok);
   border-color: var(--ok);
 }
+
+/* "No AI connected" opens a terminal in the project (REQ-033-jxy) */
+button.ai-status.link {
+  color: var(--muted);
+}
+
+button.ai-status.link:hover {
+  text-decoration: underline;
+}

@@ -89,6 +89,58 @@ fn connected_agents(dir: String) -> Vec<String> {
     .collect()
 }
 
+/// Try to open a terminal window in the project folder so the user can start their AI agent
+/// there (REQ-033-jxy). Tries the platform's terminals in turn; errors if none could be started.
+#[tauri::command]
+fn open_terminal(project: String) -> Result<(), String> {
+  use std::process::{Command, Stdio};
+  let dir = Path::new(&project);
+  if !dir.is_dir() {
+    return Err(format!("{project} is not a folder"));
+  }
+  let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
+  if cfg!(target_os = "macos") {
+    candidates.push(("open".into(), vec!["-a".into(), "Terminal".into(), project.clone()]));
+  } else if cfg!(windows) {
+    candidates.push(("wt".into(), vec!["-d".into(), project.clone()]));
+    candidates.push(("cmd".into(), vec!["/C".into(), "start".into(), "".into(), "cmd".into(), "/K".into()]));
+  } else {
+    if let Ok(t) = std::env::var("TERMINAL") {
+      if !t.trim().is_empty() {
+        candidates.push((t.trim().to_string(), Vec::new()));
+      }
+    }
+    for t in [
+      "xdg-terminal-exec",
+      "x-terminal-emulator",
+      "gnome-terminal",
+      "konsole",
+      "ghostty",
+      "alacritty",
+      "kitty",
+      "foot",
+      "wezterm",
+      "xfce4-terminal",
+      "xterm",
+    ] {
+      candidates.push((t.into(), Vec::new()));
+    }
+  }
+  for (program, args) in candidates {
+    let spawned = Command::new(&program)
+      .args(&args)
+      .current_dir(dir)
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .spawn();
+    if spawned.is_ok() {
+      return Ok(());
+    }
+  }
+  Err("No terminal app could be started. Open a terminal in the project folder yourself.".into())
+}
+
 /// Resolve `rel` inside the vault, refusing anything that could escape it.
 fn safe_path(dir: &str, rel: &str) -> Result<PathBuf, String> {
   let dir = Path::new(dir);
@@ -143,6 +195,7 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       open_vault,
       connected_agents,
+      open_terminal,
       write_vault_file,
       remove_vault_file,
       intake::intake_status,

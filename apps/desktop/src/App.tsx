@@ -578,13 +578,27 @@ export function App() {
           ))}
         </nav>
         <div className="actions">
-          <span
-            className={`ai-status small ${agents.length ? "on" : "muted"}`}
-            title={agents.length ? `Connected: ${agents.join(", ")}` : "No AI agent is running for this project on this computer"}
-          >
-            <span className="dot" aria-hidden="true" />
-            {agents.length === 0 ? "No AI connected" : agents.length === 1 ? "AI connected" : `${agents.length} AI agents connected`}
-          </span>
+          {agents.length === 0 ? (
+            // Opens a terminal in the project folder (REQ-033-jxy).
+            <button
+              type="button"
+              className="ai-status small muted link"
+              title={`No AI agent is running for this project on this computer. Click to open a terminal in ${vault.project}`}
+              onClick={() =>
+                void invoke("open_terminal", { project: vault.project }).catch((e) =>
+                  message(String(e), { title: "Could not open a terminal", kind: "warning" }),
+                )
+              }
+            >
+              <span className="dot" aria-hidden="true" />
+              No AI connected
+            </button>
+          ) : (
+            <span className="ai-status small on" title={`Connected: ${agents.join(", ")}`}>
+              <span className="dot" aria-hidden="true" />
+              {agents.length === 1 ? "AI connected" : `${agents.length} AI agents connected`}
+            </span>
+          )}
           <span className={`sync small ${sync.error ? "error" : "muted"}`} title={sync.error ?? vault.project}>
             {vault.shared
               ? sync.error

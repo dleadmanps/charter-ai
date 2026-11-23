@@ -93,6 +93,12 @@ Emails wait in Intake until someone clicks **Classify with AI**. That runs your 
 
 Developers' agents pull open bugs with `charter_list_bugs` and close them with `charter_resolve_bug`. Bugs can also be added and edited by hand on the Bugs tab.
 
+### Desktop app
+
+- **Home screen**: every time the app opens it shows the home screen: **New project**, **Open project**, **Join a shared project**, and your recent projects (up to 10). Each recent project shows a count of its waiting change requests and intake emails. A project whose vault is gone shows **Not found**, with **Remove**.
+- **Header**: the app icon sits at the left end of the header bar. Next to the sync status, a dot shows whether an AI agent is connected to this project on this computer (**AI connected**, or **2 AI agents connected**; hover for the agent's name). The app checks every 5 seconds, using presence files the MCP server keeps in `.charter/.sessions/agents/`.
+- **No AI connected**: click it to open a terminal in the project folder, so you can start your AI agent there. On Linux it tries `$TERMINAL`, then `xdg-terminal-exec` and common terminals; on Windows, Windows Terminal, then `cmd`. If none starts, a warning says so.
+
 ### Clarifying questions
 
 A vague request doesn't have to be approved or rejected as is. The reviewer clicks **Ask a question**, and the request moves to `needs_info`. The requester's waiting agent wakes with the question and puts it to the requester, who must answer it themselves. The agent then calls `charter_answer_question`, which records the answer and rewrites the request with it (`revision` goes up by one). The request goes back to the reviewer, who sees the question-and-answer thread above it and can approve, reject or ask again.
