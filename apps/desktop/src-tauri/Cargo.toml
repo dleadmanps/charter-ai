@@ -1,8 +1,8 @@
 [package]
-name = "app"
+name = "charter"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Charter: local PRD/BRD vault and scope gate"
+authors = ["dleadmanps"]
 license = ""
 repository = ""
 edition = "2024"
