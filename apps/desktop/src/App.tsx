@@ -3,12 +3,14 @@ import { ask, open } from "@tauri-apps/plugin-dialog";
 import { Editor } from "./Editor";
 import {
   approveChange,
+  askQuestion,
   createItem,
   createVault,
   joinVault,
   NoVaultError,
   openVault,
   PRIORITIES,
+  questionsOf,
   rejectChange,
   removeDoc,
   REQUIREMENT_STATUSES,
@@ -388,10 +390,12 @@ export function App() {
         {doc ? (
           <>
             <Header
+              key={doc.rel}
               doc={doc}
               onChange={(data) => update(doc.rel, { data })}
               onApprove={() => run(async () => (await approveChange(vault, doc)).rel)}
               onReject={() => run(() => rejectChange(vault, doc))}
+              onAsk={(question) => run(() => askQuestion(vault, doc, question))}
               onJump={(id) => setSelected(vault.docs.find((d) => d.data.id === id)?.rel ?? selected)}
             />
             <Editor key={`${doc.rel}:${generation}`} value={doc.body} onChange={(body) => update(doc.rel, { body })} />
@@ -441,7 +445,7 @@ function Section(props: {
           {d.data.id && <span className="id">{d.data.id}</span>}
           <span className="title">{label(d)}</span>
           {d.kind !== "exclusion" && d.data.status && (
-            <span className={`status ${d.data.status}`}>{d.data.status}</span>
+            <span className={`status ${d.data.status}`}>{statusLabel(d.data.status)}</span>
           )}
         </button>
       ))}
@@ -454,9 +458,12 @@ function Header(props: {
   onChange: (data: Meta) => void;
   onApprove: () => void;
   onReject: () => void;
+  onAsk: (question: string) => void;
   onJump: (id: string) => void;
 }) {
   const { doc } = props;
+  const [asking, setAsking] = useState(false);
+  const [question, setQuestion] = useState("");
   if (doc.kind === "prd" || doc.kind === "brd") {
     return <h1 className="doc-title">{doc.kind === "prd" ? "Product requirements" : "Business requirements"}</h1>;
   }
@@ -504,12 +511,13 @@ function Header(props: {
       )}
       {doc.kind === "change" && (
         <div className="row meta">
-          <span className={`status ${doc.data.status}`}>{doc.data.status}</span>
+          <span className={`status ${doc.data.status}`}>{statusLabel(doc.data.status)}</span>
           <span className="muted small">
             requested by {String(doc.data.requested_by ?? "unknown")}
             {doc.data.created ? ` · ${String(doc.data.created).slice(0, 10)}` : ""}
+            {Number(doc.data.revision) > 1 ? ` · revision ${doc.data.revision}` : ""}
           </span>
-          {doc.data.status === "proposed" && (
+          {(doc.data.status === "proposed" || doc.data.status === "needs_info") && (
             <>
               <button type="button" className="primary" onClick={props.onApprove}>
                 Approve and add to scope
@@ -517,6 +525,11 @@ function Header(props: {
               <button type="button" onClick={props.onReject}>
                 Reject
               </button>
+              {doc.data.status === "proposed" && !asking && (
+                <button type="button" onClick={() => setAsking(true)}>
+                  Ask a question
+                </button>
+              )}
             </>
           )}
           {typeof doc.data.requirement === "string" && (
@@ -526,8 +539,60 @@ function Header(props: {
           )}
         </div>
       )}
+      {doc.kind === "change" && asking && (
+        <div className="ask">
+          <textarea
+            autoFocus
+            rows={3}
+            value={question}
+            placeholder="What do you need the requester to clarify?"
+            onChange={(e) => setQuestion(e.target.value)}
+          />
+          <div className="row">
+            <button
+              type="button"
+              className="primary"
+              disabled={!question.trim()}
+              onClick={() => {
+                props.onAsk(question.trim());
+                setQuestion("");
+                setAsking(false);
+              }}
+            >
+              Send question
+            </button>
+            <button type="button" onClick={() => setAsking(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {doc.kind === "change" && questionsOf(doc).length > 0 && (
+        <ol className="thread">
+          {questionsOf(doc).map((q) => (
+            <li key={q.asked_at}>
+              <div>
+                <span className="muted small">{q.asked_by} asked</span>
+                <p>{q.question}</p>
+              </div>
+              {q.answer ? (
+                <div className="answer">
+                  <span className="muted small">{q.answered_by} answered</span>
+                  <p>{q.answer}</p>
+                </div>
+              ) : (
+                <p className="muted small">Waiting for {String(doc.data.requested_by ?? "the requester")} to answer.</p>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
+}
+
+function statusLabel(status: unknown) {
+  return status === "needs_info" ? "needs info" : String(status ?? "");
 }
 
 function CreateVault(props: { project: string; onCreate: (name: string) => void; onCancel: () => void }) {

@@ -41,7 +41,8 @@ Only `approved` and `done` requirements count as in scope.
 | `charter_get_requirement` | Full text of one REQ, OOS or CR |
 | `charter_check_change` | Checks a one-line change description against scope: `matches_requirement`, `conflicts_with_exclusion` or `no_match` |
 | `charter_propose_change` | Records an out-of-scope request as a `proposed` change request, and returns a `waitCommand` |
-| `charter_wait_for_decision` | Blocks until you approve or reject a change request in the app (with a timeout) |
+| `charter_wait_for_decision` | Blocks until a change request is approved, rejected or gets a question (with a timeout) |
+| `charter_answer_question` | Submits the user's answer to a reviewer's question and revises the request with it |
 | `charter_link_work` | Links finished work to the requirement ids it serves |
 
 ### Approving resumes the agent
@@ -54,6 +55,10 @@ When the assistant proposes a change, it doesn't just stop. It waits for your de
 4. The wait finishes, and the assistant wakes up and builds the change under the new requirement, or drops it if you rejected it.
 
 This needs the assistant's session to still be open. A closed session is not restarted.
+
+### Clarifying questions
+
+A vague request doesn't have to be approved or rejected as is. The reviewer clicks **Ask a question**, and the request moves to `needs_info`. The requester's waiting agent wakes with the question and puts it to the requester, who must answer it themselves. The agent then calls `charter_answer_question`, which records the answer and rewrites the request with it (`revision` goes up by one). The request goes back to the reviewer, who sees the question-and-answer thread above it and can approve, reject or ask again.
 
 ### Working as a team
 

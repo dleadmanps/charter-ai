@@ -8,6 +8,7 @@ import {
   checkChange,
   findVault,
   initVault,
+  answerQuestion,
   isShared,
   joinVault,
   linkWork,
@@ -152,4 +153,41 @@ test("shared vault: share, join, propose on one side, approve on the other", asy
 
   const decision = await waitForDecision(devVault, cr.id, { pollMs: 10, timeoutMs: 5000, beforePoll: async () => void (await syncVault(devVault)) });
   assert.equal(decision.status, "approved");
+});
+
+test("clarifying question: wait wakes with it, answer revises the request, review continues", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  const cr = await proposeChange(vault, { title: "Better search", rationale: "Make search better.", requestedBy: "Dana's assistant" });
+  await assert.rejects(answerQuestion(vault, cr.id, { answer: "x", answeredBy: "Dana", rationale: "xyz" }), /no open question/);
+
+  // Reviewer asks (the same edit the app makes).
+  const asked = (await readFile(cr.path, "utf8")).replace(
+    "status: proposed",
+    'status: needs_info\nquestions:\n  - question: "Better how: faster, or fuzzy matching?"\n    asked_by: Bea\n    asked_at: "2026-11-23T05:00:00Z"',
+  );
+  await writeFile(cr.path, asked);
+
+  const woke = await waitForDecision(vault.dir, cr.id, { pollMs: 10, timeoutMs: 1000 });
+  assert.equal(woke.status, "needs_info");
+  assert.equal(woke.question, "Better how: faster, or fuzzy matching?");
+  assert.match(woke.next, /never answer it yourself/);
+
+  const fresh = await loadVault(vault.dir);
+  const revised = await answerQuestion(fresh, cr.id, {
+    answer: "Fuzzy matching on task titles",
+    answeredBy: "Dana",
+    title: "Fuzzy search on task titles",
+    rationale: "Search task titles with typo-tolerant fuzzy matching.",
+  });
+  assert.equal(revised.status, "proposed");
+  assert.equal(revised.revision, 2);
+
+  const reread = (await loadVault(vault.dir)).changes.find((c) => c.data.id === cr.id)!;
+  assert.equal(reread.data.title, "Fuzzy search on task titles");
+  assert.match(reread.body, /typo-tolerant fuzzy matching/);
+  assert.equal(reread.data.questions?.[0].answer, "Fuzzy matching on task titles");
+  assert.equal(reread.data.questions?.[0].answered_by, "Dana");
+
+  // Back with the reviewer: waiting again times out as proposed.
+  assert.equal((await waitForDecision(vault.dir, cr.id, { pollMs: 10, timeoutMs: 30 })).status, "proposed");
 });

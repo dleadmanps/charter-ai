@@ -138,6 +138,25 @@ export async function approveChange(vault: Vault, cr: Doc): Promise<Doc> {
   return req;
 }
 
+export interface Question {
+  question: string;
+  asked_by: string;
+  asked_at: string;
+  answer?: string;
+  answered_by?: string;
+  answered_at?: string;
+}
+
+export function questionsOf(doc: Doc): Question[] {
+  return Array.isArray(doc.data.questions) ? (doc.data.questions as Question[]) : [];
+}
+
+/** Ask the requester a clarifying question. Their agent wakes, gets the answer and revises the request. */
+export async function askQuestion(vault: Vault, cr: Doc, question: string) {
+  const questions = [...questionsOf(cr), { question, asked_by: vault.identity, asked_at: new Date().toISOString() }];
+  await saveDoc(vault, { ...cr, data: { ...cr.data, status: "needs_info", questions } });
+}
+
 export async function rejectChange(vault: Vault, cr: Doc) {
   await saveDoc(vault, { ...cr, data: { ...cr.data, status: "rejected", decided: today(), decided_by: vault.identity } });
 }

@@ -230,7 +230,8 @@ select {
   color: var(--ok);
 }
 
-.status.proposed {
+.status.proposed,
+.status.needs_info {
   color: var(--warn);
 }
 
@@ -357,4 +358,46 @@ select {
 
 .context-menu .danger {
   color: var(--bad);
+}
+
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ask textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+  resize: vertical;
+}
+
+.thread {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thread li {
+  border-left: 3px solid var(--warn);
+  padding: 4px 10px;
+  background: var(--panel);
+  border-radius: 0 6px 6px 0;
+}
+
+.thread p {
+  margin: 2px 0;
+}
+
+.thread .answer {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
 }

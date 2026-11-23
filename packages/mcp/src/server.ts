@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
+  answerQuestion,
   checkChange,
   conflictTable,
   identity,
@@ -47,6 +48,9 @@ const INSTRUCTIONS = `Charter holds this project's approved PRD/BRD scope. Check
 4. Wait for the decision: run \`waitCommand\` as a background command if your client wakes you when it exits
    (Claude Code does), then end your turn; otherwise call charter_wait_for_decision until it is decided.
 5. On "approved", build it within the new requirement and call charter_link_work. On "rejected", drop it.
+6. On "needs_info", the reviewer asked a question. Show the user only the question and ask them to answer it;
+   never answer it yourself. Then call charter_answer_question with their answer plus a revised title and
+   rationale that work the answer in, and wait again with the returned waitCommand.
 Never edit .charter/ directly; the user approves scope in the Charter app.`;
 
 function text(value: unknown) {
@@ -101,8 +105,8 @@ export function createServer(vaultPath?: string): McpServer {
         })),
         exclusions: vault.exclusions.map((e) => ({ id: e.data.id, title: e.data.title })),
         openChangeRequests: vault.changes
-          .filter((c) => c.data.status === "proposed")
-          .map((c) => ({ id: c.data.id, title: c.data.title })),
+          .filter((c) => c.data.status === "proposed" || c.data.status === "needs_info")
+          .map((c) => ({ id: c.data.id, title: c.data.title, status: c.data.status })),
         prd: vault.prd?.body.trim(),
       })),
   );
@@ -198,6 +202,34 @@ export function createServer(vaultPath?: string): McpServer {
             });
           },
         });
+      }),
+  );
+
+  server.registerTool(
+    "charter_answer_question",
+    {
+      title: "Answer a reviewer's question",
+      description:
+        "When a change request is needs_info, submit the USER's answer to the reviewer's question (never your own) " +
+        "and revise the request with it. The request goes back to the reviewer as proposed.",
+      inputSchema: {
+        id: z.string().describe("Change request id"),
+        answer: z.string().min(1).describe("The user's answer, in their words"),
+        rationale: z.string().min(3).describe("Revised description of the change, rewritten to include the answer"),
+        title: z.string().optional().describe("Revised title, if the answer changes it"),
+      },
+    },
+    ({ id, answer, rationale, title }) =>
+      withVault(async (vault) => {
+        const who = await identity(vault.dir);
+        const cr = await answerQuestion(vault, id, { answer, rationale, title, answeredBy: who });
+        if (isShared(vault.dir)) await syncVault(vault.dir);
+        return {
+          id: cr.id,
+          revision: cr.revision,
+          report: `${cr.id} revised (revision ${cr.revision}) and back with the reviewer.`,
+          waitCommand: waitCommand(vault.dir, cr.id),
+        };
       }),
   );
 

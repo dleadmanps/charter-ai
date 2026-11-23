@@ -84,7 +84,7 @@ export function checkChange(vault: Vault, description: string, threshold = 0.25)
   const exclusions = rank(query, vault.exclusions, threshold);
   const pendingChanges = rank(
     query,
-    vault.changes.filter((c) => c.data.status === "proposed"),
+    vault.changes.filter((c) => c.data.status === "proposed" || c.data.status === "needs_info"),
     threshold,
   );
 

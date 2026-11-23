@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { idSuffix, nextId, renderFrontmatter, slugify } from "./markdown.js";
 import { isShared } from "./sync.js";
 import { loadVault } from "./vault.js";
-import type { ChangeRequestMeta, TraceEntry, Vault } from "./types.js";
+import type { ChangeRequestMeta, Question, TraceEntry, Vault } from "./types.js";
 
 export interface ProposeChangeInput {
   title: string;
@@ -55,26 +55,75 @@ export interface ChangeDecision {
   /** Requirement created when the change was approved in the app. */
   requirement?: string;
   decided?: string;
+  /** The reviewer's open question, when status is `needs_info`. */
+  question?: string;
+  asked_by?: string;
   /** What the assistant should do now. */
   next: string;
 }
 
 function decisionOf(meta: ChangeRequestMeta & { requirement?: unknown; decided?: unknown }): ChangeDecision {
   const requirement = typeof meta.requirement === "string" ? meta.requirement : undefined;
+  const open = openQuestion(meta);
   const next =
     meta.status === "approved"
       ? `Approved. Build it now within ${requirement ?? "the approved scope"} (read it with charter_get_requirement), then call charter_link_work.`
       : meta.status === "rejected"
         ? "Rejected. Do not build it; tell the user it was rejected."
-        : "Still waiting for the user to decide in the Charter app.";
+        : meta.status === "needs_info"
+          ? "The reviewer asked a question. Show it to the user and get THEIR answer; never answer it yourself. " +
+            "Then call charter_answer_question with their answer and a revised title and rationale, and wait again."
+          : "Still waiting for the user to decide in the Charter app.";
   return {
     id: meta.id,
     title: meta.title,
     status: meta.status,
     ...(requirement ? { requirement } : {}),
     ...(meta.decided ? { decided: String(meta.decided) } : {}),
+    ...(meta.status === "needs_info" && open ? { question: open.question, asked_by: open.asked_by } : {}),
     next,
   };
+}
+
+/** The latest unanswered question on a change request, if any. */
+export function openQuestion(meta: ChangeRequestMeta): Question | undefined {
+  const questions = Array.isArray(meta.questions) ? meta.questions : [];
+  const last = questions[questions.length - 1];
+  return last && !last.answer ? last : undefined;
+}
+
+export interface AnswerInput {
+  answer: string;
+  answeredBy: string;
+  /** Revised description of the change, rewritten using the answer. */
+  rationale: string;
+  title?: string;
+}
+
+/**
+ * Answer the open question on a change request and revise it. The request goes
+ * back to `proposed` for the reviewer, with the revision number bumped.
+ */
+export async function answerQuestion(vault: Vault, id: string, input: AnswerInput): Promise<ChangeRequestMeta & { path: string }> {
+  const cr = vault.changes.find((c) => c.data.id === id);
+  if (!cr) throw new Error(`No change request with id ${id}`);
+  const open = openQuestion(cr.data);
+  if (cr.data.status !== "needs_info" || !open) throw new Error(`${id} has no open question to answer.`);
+  const questions = (cr.data.questions ?? []).map((q) =>
+    q === open ? { ...q, answer: input.answer, answered_by: input.answeredBy, answered_at: new Date().toISOString() } : q,
+  );
+  const title = input.title?.trim() || cr.data.title;
+  const meta: ChangeRequestMeta = {
+    ...cr.data,
+    title,
+    status: "proposed",
+    questions,
+    revision: (cr.data.revision ?? 1) + 1,
+  };
+  await writeFile(cr.path, renderFrontmatter(meta, `# ${title}\n\n${input.rationale.trim()}`));
+  cr.data = meta;
+  cr.body = input.rationale;
+  return { ...meta, path: cr.path };
 }
 
 export interface WaitOptions {
@@ -88,7 +137,7 @@ export interface WaitOptions {
 }
 
 /**
- * Wait until change request `id` is approved or rejected in the app.
+ * Wait until change request `id` is approved, rejected, or gets a question (`needs_info`) in the app.
  * Re-reads the vault each poll, so it sees decisions made by any process.
  */
 export async function waitForDecision(vaultDir: string, id: string, options: WaitOptions = {}): Promise<ChangeDecision> {

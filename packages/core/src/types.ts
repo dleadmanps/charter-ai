@@ -1,7 +1,18 @@
 /** Lifecycle of a requirement. Only `approved` and `done` count as in scope. */
 export type RequirementStatus = "draft" | "approved" | "done" | "dropped";
 export type Priority = "must" | "should" | "could" | "wont";
-export type ChangeStatus = "proposed" | "approved" | "rejected";
+/** `needs_info`: the reviewer asked a question; the requester must answer before review continues. */
+export type ChangeStatus = "proposed" | "needs_info" | "approved" | "rejected";
+
+/** One clarifying question on a change request, and its answer once given. */
+export interface Question {
+  question: string;
+  asked_by: string;
+  asked_at: string;
+  answer?: string;
+  answered_by?: string;
+  answered_at?: string;
+}
 
 export interface VaultConfig {
   name: string;
@@ -40,6 +51,10 @@ export interface ChangeRequestMeta {
   requested_by: string;
   /** Requirement or exclusion ids this change touches. */
   affects?: string[];
+  /** Clarifying questions from the reviewer, oldest first. */
+  questions?: Question[];
+  /** Bumped each time the request is revised after a question. Starts at 1. */
+  revision?: number;
 }
 
 export interface Vault {
