@@ -1,15 +1,13 @@
-/* Green and cream palette (REQ-006). */
+/* Red and cream palette (REQ-006). */
 :root {
   --bg: #fdf8ef;
   --panel: #f5ead6;
   --line: #e6d6ba;
-  --text: #17261b;
-  --muted: #5f6f5f;
-  --accent: #2e7d4f;
+  --text: #2b1613;
+  --muted: #7d5f55;
+  --accent: #b3261e;
   --accent-text: #fff8ec;
-  /* Red stays for the elements whose requirements state red (REQ-012-fcm, REQ-017-jok). */
-  --red: #b3261e;
-  --ok: #2e7d4f;
+  --ok: #3f7a4b;
   --warn: #a86400;
   --bad: #8f1c16;
   color-scheme: light dark;
@@ -19,15 +17,14 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #131b15;
-    --panel: #1a251d;
-    --line: #2b3b2f;
+    --bg: #1f1513;
+    --panel: #2a1c19;
+    --line: #3e2a25;
     --text: #f5ead6;
-    --muted: #a9b5a3;
-    --accent: #6cc28a;
-    --accent-text: #131b15;
-    --red: #e0574b;
-    --ok: #6cc28a;
+    --muted: #b8a08f;
+    --accent: #e0574b;
+    --accent-text: #1f1513;
+    --ok: #7fc08f;
     --warn: #e5a64c;
     --bad: #ff8a7f;
   }
@@ -459,10 +456,10 @@ select {
   border-top: 1px solid var(--line);
 }
 
-/* Change request ids beside their titles are red (REQ-012-fcm). */
+/* Change request ids beside their titles read in the accent red (REQ-012-fcm). */
 .item.kind-change .id,
 .doc-header.kind-change .id {
-  color: var(--red);
+  color: var(--accent);
 }
 
 /* Topics (REQ-014-o3w) */
@@ -531,8 +528,8 @@ select {
 
 /* Highlighted Change requests group (REQ-017-jok) */
 .changes-group {
-  background: color-mix(in srgb, var(--red) 10%, transparent);
-  border-left: 3px solid var(--red);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-left: 3px solid var(--accent);
   border-radius: 6px;
   padding: 2px 0 4px;
   margin-bottom: 8px;
