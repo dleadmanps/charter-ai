@@ -652,3 +652,10 @@ select {
 input.short {
   width: 120px;
 }
+
+/* App icon at the left end of the header bar (REQ-030-mvr) */
+.app-icon {
+  flex: none;
+  display: block;
+  border-radius: 4px;
+}

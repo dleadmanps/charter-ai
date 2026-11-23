@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
+import appIcon from "../src-tauri/icons/128x128.png";
 import {
   BugHeader,
   BugList,
@@ -533,6 +534,8 @@ export function App() {
   return (
     <div className="app">
       <header className="topbar">
+        {/* The app's icon at the left end of the header bar (REQ-030-mvr). */}
+        <img className="app-icon" src={appIcon} alt="Charter" width={22} height={22} />
         <div className="project" title={vault.project}>
           <strong>{vault.name}</strong>
         </div>
