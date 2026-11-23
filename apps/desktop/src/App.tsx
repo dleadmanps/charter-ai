@@ -372,6 +372,7 @@ export function App() {
           <aside className="list">
             {tab === "requirement" && (
               <RequirementList
+                key={vault.project}
                 vault={vault}
                 selected={selected}
                 onSelect={setSelected}
@@ -795,7 +796,8 @@ function RequirementList(props: {
   onRename: (rel: string, title: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // Groups the user has toggled away from their default. Only Change requests starts expanded (REQ-017-jok).
+  const [toggled, setToggled] = useState<Set<string>>(new Set());
   const topics = topicsOf(props.vault);
   const requirements = props.vault.docs.filter((d) => d.kind === "requirement");
   const known = new Set(topics.map((t) => String(t.data.id)));
@@ -853,9 +855,9 @@ function RequirementList(props: {
       />
       {visible.length === 0 && <p className="muted small">No matches.</p>}
       {visible.map((g) => {
-        const open = q !== "" || !collapsed.has(g.key);
+        const open = q !== "" || (g.key === "__changes") !== toggled.has(g.key);
         return (
-          <div key={g.key} className="topic">
+          <div key={g.key} className={`topic ${g.key === "__changes" ? "changes-group" : ""}`}>
             {g.topic && props.renaming === g.topic.rel ? (
               <input
                 className="topic-rename"
@@ -874,7 +876,7 @@ function RequirementList(props: {
                 className="topic-heading"
                 aria-expanded={open}
                 onClick={() =>
-                  setCollapsed((c) => {
+                  setToggled((c) => {
                     const next = new Set(c);
                     if (next.has(g.key)) next.delete(g.key);
                     else next.add(g.key);
