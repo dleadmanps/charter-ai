@@ -7,8 +7,9 @@
     "predev": "tsc -p ../../packages/core/tsconfig.json",
     "dev": "vite",
     "prebuild": "tsc -p ../../packages/core/tsconfig.json",
-    "build": "tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "build": "node scripts/bundle-mcp.mjs && tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "bundle-mcp": "node scripts/bundle-mcp.mjs"
   },
   "dependencies": {
     "@charter/core": "0.1.0",
@@ -27,6 +28,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "esbuild": "0.28.2",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
   }

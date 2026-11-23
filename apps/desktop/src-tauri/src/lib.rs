@@ -128,7 +128,7 @@ pub fn run() {
       remove_vault_file,
       setup::setup_project,
       setup::connect_ai,
-      setup::charter_cli,
+      setup::ai_server,
       setup::publish_vault,
       sync::vault_info,
       sync::sync_vault,
@@ -136,6 +136,14 @@ pub fn run() {
       sync::join_vault
     ])
     .setup(|app| {
+      // Keep the bundled MCP server installed at its stable path (REQ-028-vtg). Best effort:
+      // setup and "Set up AI connection" install it again if this fails.
+      {
+        use tauri::Manager;
+        if let Ok(data) = app.path().app_data_dir() {
+          let _ = setup::install_server(&data);
+        }
+      }
       if cfg!(debug_assertions) {
         app.handle().plugin(
           tauri_plugin_log::Builder::default()

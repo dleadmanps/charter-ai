@@ -17,7 +17,9 @@ import {
   waitForDecision,
 } from "@charter/core";
 import { setTimeout as delay } from "node:timers/promises";
-import { createServer, pullEvery, resolveVaultDir } from "./server.js";
+import { createServer, pullEvery, resolveVaultDir, setCliPath } from "./server.js";
+
+setCliPath(fileURLToPath(import.meta.url));
 
 const USAGE = `Usage:
   charter init [dir] [--name <project name>]   Set up a project: git, the vault on its own

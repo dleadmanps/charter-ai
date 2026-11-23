@@ -127,9 +127,10 @@ export function connectAi(project: string, cliPath: string): Promise<string[]> {
   return invoke<string[]>("connect_ai", { project, cliPath, claudeSection: CLAUDE_SECTION, claudeHeading: CLAUDE_SECTION_HEADING });
 }
 
-/** Charter's MCP entry point in a Charter folder; rejects if the folder isn't one. */
-export function charterCli(folder: string): Promise<string> {
-  return invoke<string>("charter_cli", { folder });
+/** Charter's bundled MCP server (installed in the app's data folder) and whether Node.js can run it (REQ-028-vtg). */
+export async function aiServer(): Promise<{ path: string; nodeOk: boolean; nodeProblem?: string }> {
+  const r = await invoke<{ path: string; node_ok: boolean; node_problem: string | null }>("ai_server");
+  return { path: r.path, nodeOk: r.node_ok, nodeProblem: r.node_problem ?? undefined };
 }
 
 /** Push a vault set up without a remote, once the repo has one. */

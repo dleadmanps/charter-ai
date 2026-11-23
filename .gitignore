@@ -9,3 +9,5 @@ apps/desktop/src-tauri/gen/
 .DS_Store
 # Charter vault lives on the 'charter' branch
 .charter/
+# Built from packages/mcp by apps/desktop/scripts/bundle-mcp.mjs
+apps/desktop/src-tauri/resources/charter-mcp.js

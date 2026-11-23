@@ -24,7 +24,12 @@ import {
   type Vault,
 } from "@charter/core";
 
-const CLI_PATH = fileURLToPath(new URL("./cli.js", import.meta.url));
+let CLI_PATH = fileURLToPath(new URL("./cli.js", import.meta.url));
+
+/** The file that runs the CLI, for commands given to agents. Set by the CLI itself, so a bundled copy points at itself (REQ-028-vtg). */
+export function setCliPath(path: string) {
+  CLI_PATH = path;
+}
 
 /**
  * Quote a path for the shell the agent runs commands in (REQ-026-5j2): PowerShell on

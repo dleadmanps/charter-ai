@@ -6,7 +6,7 @@ import {
   askQuestion,
   createItem,
   createTopic,
-  charterCli,
+  aiServer,
   connectAi,
   publishVault,
   setupProject,
@@ -31,8 +31,6 @@ import {
 } from "./vault";
 
 const LAST_PROJECT = "charter.lastProject";
-/** The Charter folder (with packages/mcp) new projects' AI connection points at (REQ-027-txx). */
-const CHARTER_FOLDER = "charter.folder";
 
 type Tab = "prd" | "brd" | "requirement";
 const TABS: { tab: Tab; label: string }[] = [
@@ -84,7 +82,12 @@ export function App() {
   const [sync, setSync] = useState<{ at?: Date; error?: string }>({});
   const [notice, setNotice] = useState<string[] | null>(null);
   // What the last project setup did (REQ-027-txx).
-  const [setupSummary, setSetupSummary] = useState<{ project: string; steps: string[]; aiConnected: boolean } | null>(null);
+  const [setupSummary, setSetupSummary] = useState<{
+    project: string;
+    steps: string[];
+    aiConnected: boolean;
+    problem?: string;
+  } | null>(null);
   const [menu, setMenu] = useState<{ doc: Doc; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("prd");
@@ -302,52 +305,30 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  /** Charter's MCP entry point: the remembered Charter folder, or ask for it (once it's set, it's remembered). */
-  async function charterCliPath(askIfUnset: boolean): Promise<string | null> {
-    const remembered = storage((s) => s.getItem(CHARTER_FOLDER));
-    if (remembered) {
-      try {
-        return await charterCli(remembered);
-      } catch {
-        storage((s) => s.removeItem(CHARTER_FOLDER));
-      }
-    }
-    if (!askIfUnset) return null;
-    const folder = await open({
-      directory: true,
-      title: "Where is Charter? Pick the Charter folder (the one with packages/mcp) so AI assistants can use it",
-    });
-    if (typeof folder !== "string") return null;
-    try {
-      const cli = await charterCli(folder);
-      storage((s) => s.setItem(CHARTER_FOLDER, folder));
-      return cli;
-    } catch (err) {
-      await message(String(err), { title: "Not a Charter folder", kind: "warning" });
-      return null;
-    }
-  }
-
   /** Create: set up everything, then open the new project and show what was done. */
   async function createProject(project: string, name: string) {
     try {
       setError(null);
-      const cli = await charterCliPath(true);
-      const result = await setupProject(project, name, cli ?? undefined);
+      // The AI connection uses the server bundled with the app (REQ-028-vtg); it needs Node.js.
+      const server = await aiServer();
+      const result = await setupProject(project, name, server.nodeOk ? server.path : undefined);
       setMissing(null);
       await load(project);
       setGeneration((g) => g + 1);
-      setSetupSummary({ project, ...result });
+      setSetupSummary({ project, ...result, problem: server.nodeProblem });
     } catch (err) {
       setError(String(err));
     }
   }
 
   async function setUpAiConnection(project: string) {
-    const cli = await charterCliPath(true);
-    if (!cli) return;
     try {
-      const steps = await connectAi(project, cli);
+      const server = await aiServer();
+      if (!server.nodeOk) {
+        setSetupSummary((s) => (s ? { ...s, problem: server.nodeProblem } : s));
+        return;
+      }
+      const steps = await connectAi(project, server.path);
       setSetupSummary((s) => ({ project, steps: [...(s?.project === project ? s.steps : []), ...steps], aiConnected: true }));
     } catch (err) {
       setError(String(err));
@@ -574,7 +555,9 @@ export function App() {
               </ul>
               {!setupSummary.aiConnected && (
                 <div className="row">
-                  <span className="small unsaved">The AI connection is not set up yet.</span>
+                  <span className="small unsaved">
+                    The AI connection is not set up yet.{setupSummary.problem ? ` ${setupSummary.problem}` : ""}
+                  </span>
                   <button type="button" className="primary" onClick={() => void setUpAiConnection(setupSummary.project)}>
                     Set up AI connection
                   </button>

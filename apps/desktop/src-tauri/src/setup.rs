@@ -141,17 +141,59 @@ pub fn connect_ai(project: String, cli_path: String, claude_section: String, cla
   connect(Path::new(&project), &cli_path, &claude_section, &claude_heading)
 }
 
-/// Charter's MCP entry point inside the Charter folder the user picked.
-#[tauri::command]
-pub fn charter_cli(folder: String) -> Result<String, String> {
-  let cli = Path::new(&folder).join("packages").join("mcp").join("dist").join("cli.js");
-  if cli.is_file() {
-    Ok(cli.to_string_lossy().into_owned())
-  } else {
-    Err(format!(
-      "{folder} isn't a built Charter folder: there's no packages/mcp/dist/cli.js. Pick the Charter checkout, and run `npm install && npm run build` in it first."
-    ))
+/// Charter's MCP server and CLI, bundled into the app (REQ-028-vtg).
+const BUNDLED_SERVER: &str = include_str!("../resources/charter-mcp.js");
+const SERVER_FILE: &str = "charter-mcp.js";
+const MIN_NODE: u32 = 22;
+
+#[derive(Serialize)]
+pub struct AiServer {
+  /// Where the bundled server is installed, for `.mcp.json`.
+  path: String,
+  /// `node` 22+ is available to run it.
+  node_ok: bool,
+  /// What's wrong with Node.js, if anything.
+  node_problem: Option<String>,
+}
+
+/// Copy the bundled server to the app's data folder when it's missing or from another version.
+/// A stable path, so `.mcp.json` keeps working across updates and AppImage launches.
+pub fn install_server(data_dir: &Path) -> Result<PathBuf, String> {
+  let dir = data_dir.join("mcp");
+  let path = dir.join(SERVER_FILE);
+  if fs::read_to_string(&path).ok().as_deref() != Some(BUNDLED_SERVER) {
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::write(&path, BUNDLED_SERVER).map_err(|e| e.to_string())?;
   }
+  Ok(path)
+}
+
+fn node_problem() -> Option<String> {
+  let mut cmd = std::process::Command::new("node");
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x0800_0000);
+  }
+  let Ok(out) = cmd.arg("--version").output() else {
+    return Some(format!("Node.js isn't installed. Install Node.js {MIN_NODE} or newer for the AI connection."));
+  };
+  let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+  let major: u32 = version.trim_start_matches('v').split('.').next().and_then(|m| m.parse().ok()).unwrap_or(0);
+  if major < MIN_NODE {
+    return Some(format!("Node.js {version} is too old. Install Node.js {MIN_NODE} or newer for the AI connection."));
+  }
+  None
+}
+
+/// The installed server and whether Node.js can run it.
+#[tauri::command(async)]
+pub fn ai_server(app: tauri::AppHandle) -> Result<AiServer, String> {
+  use tauri::Manager;
+  let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+  let path = install_server(&data)?;
+  let problem = node_problem();
+  Ok(AiServer { path: path.to_string_lossy().into_owned(), node_ok: problem.is_none(), node_problem: problem })
 }
 
 /// Push a vault that was set up without a remote, once the repo has an `origin`.
@@ -194,5 +236,18 @@ mod tests {
     assert!(run().steps.is_empty());
     assert!(publish_vault(project.join(VAULT_DIR).to_string_lossy().into_owned()).unwrap_err().contains("Add a remote first"));
     let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn installs_the_bundled_server_once_and_replaces_other_versions() {
+    let data = std::env::temp_dir().join(format!("charter-data-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&data);
+    let path = install_server(&data).unwrap();
+    assert_eq!(path, data.join("mcp").join(SERVER_FILE));
+    assert_eq!(fs::read_to_string(&path).unwrap(), BUNDLED_SERVER);
+    fs::write(&path, "old version").unwrap();
+    install_server(&data).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), BUNDLED_SERVER);
+    let _ = fs::remove_dir_all(&data);
   }
 }

@@ -116,7 +116,7 @@ Charter runs on **Linux and Windows** (Windows 10 and 11, x64): the desktop app,
 
 `npm run package -- arch deb` builds only some of the Linux ones. The Arch package needs Arch (`makepkg`); the Windows installer is built on Windows. Pushing a version tag (`git tag v0.1.0 && git push --tags`) builds all of them on GitHub Actions and attaches them to a draft release. The version comes from `apps/desktop/src-tauri/tauri.conf.json`.
 
-The installers contain the desktop app. The MCP server and CLI run from this repo with Node 22+.
+The installers contain the desktop app and a bundled copy of the MCP server and CLI, which run with Node.js 22+.
 
 On Windows, team sync needs [Git for Windows](https://git-scm.com/download/win). Shared vaults keep their files LF in git (`* text=auto eol=lf`), so Linux and Windows teammates don't see whole-file changes; vaults shared before this get the rule on their next sync. The commands Charter gives agents (`waitCommand`, `watchCommand`) are quoted for PowerShell on Windows.
 
@@ -147,7 +147,7 @@ Either way, setup does everything, skipping whatever is already done (so it's sa
 - makes the first commit on the code branch if it has none;
 - pushes `charter` if there's an `origin` remote. Without one, add a remote later and click **Share…** (or run `charter share`).
 
-Git needs a name and email first (`git config --global user.name …` / `user.email …`); without them setup stops before creating anything. The app asks once where your Charter folder is (the checkout with `packages/mcp`) for the AI connection; skip it and the project is still created, with a **Set up AI connection** button for later.
+Git needs a name and email first (`git config --global user.name …` / `user.email …`); without them setup stops before creating anything. The app carries its own copy of the MCP server (bundled into every installer) and keeps it at a stable path in its data folder (`~/.local/share/dev.charter.app/mcp/charter-mcp.js`, or `%APPDATA%\dev.charter.app\mcp\charter-mcp.js` on Windows), so `.mcp.json` points there and nothing has to be located. It needs Node.js 22+; without it the project is still created, and **Set up AI connection** adds the connection once Node.js is installed. `charter init` points at its own location.
 
 This repo uses Charter on itself: see [`.charter/`](.charter) and [`.mcp.json`](.mcp.json).
 
