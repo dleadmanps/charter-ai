@@ -1,0 +1,22 @@
+{
+  "name": "charter-ai",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local-first PRD/BRD vault with an MCP layer that keeps AI-built software inside its approved scope.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "workspaces": [
+    "packages/core",
+    "packages/mcp",
+    "apps/desktop"
+  ],
+  "scripts": {
+    "build": "npm run build -w @charter/core && npm run build -w @charter/mcp",
+    "test": "npm run build && npm test -w @charter/core",
+    "mcp": "node packages/mcp/dist/cli.js mcp",
+    "desktop": "npm run dev -w @charter/desktop"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

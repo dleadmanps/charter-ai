@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+.charter/.cache/
+.env
+.DS_Store

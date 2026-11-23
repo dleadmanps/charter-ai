@@ -1,0 +1,67 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkChange, findVault, initVault, linkWork, loadVault, proposeChange, renderFrontmatter } from "./index.js";
+
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), "charter-test-"));
+  const dir = await initVault(root, "Todo App");
+  await writeFile(
+    join(dir, "requirements", "REQ-001-tasks.md"),
+    renderFrontmatter(
+      { id: "REQ-001", title: "Create and complete tasks", status: "approved", priority: "must" },
+      "Users can create a task with a title and mark it complete.",
+    ),
+  );
+  await writeFile(
+    join(dir, "requirements", "REQ-002-tags.md"),
+    renderFrontmatter({ id: "REQ-002", title: "Tag tasks", status: "draft" }, "Tasks can carry tags."),
+  );
+  await writeFile(
+    join(dir, "exclusions", "OOS-001-sync.md"),
+    renderFrontmatter({ id: "OOS-001", title: "Cloud sync", tags: ["sync", "cloud"] }, "No cloud sync or accounts in v1."),
+  );
+  return { root, dir };
+}
+
+test("findVault walks up from a nested directory", async () => {
+  const { root, dir } = await fixture();
+  assert.equal(findVault(join(root, "deep", "nested")), dir);
+});
+
+test("initVault refuses to overwrite", async () => {
+  const { root } = await fixture();
+  await assert.rejects(initVault(root, "Again"), /already exists/);
+});
+
+test("checkChange matches approved requirements only", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  assert.equal(checkChange(vault, "mark a task complete").signal, "matches_requirement");
+  // REQ-002 is a draft, so tagging is not in scope yet.
+  assert.equal(checkChange(vault, "tag tasks with tags").requirements.some((r) => r.id === "REQ-002"), false);
+});
+
+test("checkChange flags exclusions and unmatched work", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  assert.equal(checkChange(vault, "add cloud sync between devices").signal, "conflicts_with_exclusion");
+  assert.equal(checkChange(vault, "build a pomodoro timer").signal, "no_match");
+});
+
+test("proposeChange writes sequential proposed CRs", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  const a = await proposeChange(vault, { title: "Pomodoro timer", rationale: "User asked.", requestedBy: "assistant" });
+  const b = await proposeChange(vault, { title: "Dark mode", rationale: "Nice.", requestedBy: "assistant" });
+  assert.deepEqual([a.id, b.id], ["CR-001", "CR-002"]);
+  const reloaded = await loadVault(vault.dir);
+  assert.equal(reloaded.changes[0].data.status, "proposed");
+});
+
+test("linkWork rejects unknown ids and appends trace lines", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  await assert.rejects(linkWork(vault, { requirements: ["REQ-999"], summary: "x" }), /Unknown/);
+  await linkWork(vault, { requirements: ["REQ-001"], summary: "task model", files: ["src/task.ts"] });
+  const lines = (await readFile(join(vault.dir, "trace.jsonl"), "utf8")).trim().split("\n");
+  assert.equal(JSON.parse(lines[0]).requirements[0], "REQ-001");
+});

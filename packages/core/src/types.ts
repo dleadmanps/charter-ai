@@ -1,0 +1,63 @@
+/** Lifecycle of a requirement. Only `approved` and `done` count as in scope. */
+export type RequirementStatus = "draft" | "approved" | "done" | "dropped";
+export type Priority = "must" | "should" | "could" | "wont";
+export type ChangeStatus = "proposed" | "approved" | "rejected";
+
+export interface VaultConfig {
+  name: string;
+  /** Vault format version, bumped on breaking changes to the file layout. */
+  format: number;
+}
+
+/** A markdown file with YAML frontmatter, as stored in the vault. */
+export interface VaultDoc<T> {
+  /** Absolute path of the file. */
+  path: string;
+  data: T;
+  body: string;
+}
+
+export interface RequirementMeta {
+  id: string;
+  title: string;
+  status: RequirementStatus;
+  priority?: Priority;
+  tags?: string[];
+}
+
+/** Something the project has explicitly decided NOT to do. */
+export interface ExclusionMeta {
+  id: string;
+  title: string;
+  tags?: string[];
+}
+
+export interface ChangeRequestMeta {
+  id: string;
+  title: string;
+  status: ChangeStatus;
+  created: string;
+  requested_by: string;
+  /** Requirement or exclusion ids this change touches. */
+  affects?: string[];
+}
+
+export interface Vault {
+  /** Absolute path of the `.charter` directory. */
+  dir: string;
+  config: VaultConfig;
+  prd?: VaultDoc<Record<string, unknown>>;
+  brd?: VaultDoc<Record<string, unknown>>;
+  requirements: VaultDoc<RequirementMeta>[];
+  exclusions: VaultDoc<ExclusionMeta>[];
+  changes: VaultDoc<ChangeRequestMeta>[];
+}
+
+/** One line of `trace.jsonl`: links a piece of work to the requirements it serves. */
+export interface TraceEntry {
+  at: string;
+  requirements: string[];
+  summary: string;
+  files?: string[];
+  commit?: string;
+}
