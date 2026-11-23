@@ -5,3 +5,4 @@ export * from "./scope.js";
 export * from "./changes.js";
 export * from "./sync.js";
 export * from "./sessions.js";
+export * from "./setup.js";

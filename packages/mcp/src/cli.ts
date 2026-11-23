@@ -1,9 +1,13 @@
 #!/usr/bin/env node
-import { basename, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
+  isShared,
+  publishVault,
+  setupProject,
   changeTable,
-  initVault,
   joinVault,
   loadSession,
   loadVault,
@@ -16,7 +20,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createServer, pullEvery, resolveVaultDir } from "./server.js";
 
 const USAGE = `Usage:
-  charter init [dir] [--name <project name>]   Create a .charter vault
+  charter init [dir] [--name <project name>]   Set up a project: git, the vault on its own
+                                               'charter' branch, .mcp.json and CLAUDE.md
   charter mcp [--vault <dir>]                  Run the MCP server on stdio
   charter wait <CR-id> [--vault <dir>] [--timeout <seconds>]
                                                Block until a change request is approved or
@@ -39,8 +44,10 @@ async function main(argv: string[]) {
   switch (command) {
     case "init": {
       const dir = resolve(args[0] && !args[0].startsWith("--") ? args[0] : ".");
-      const created = await initVault(dir, flag(args, "--name") ?? basename(dir));
-      console.log(`Created Charter vault at ${created}`);
+      // Full setup (REQ-027-txx); the AI connection points at this CLI.
+      const { steps } = await setupProject(dir, { name: flag(args, "--name") ?? basename(dir), cliPath: fileURLToPath(import.meta.url) });
+      console.log(steps.length ? `Set up Charter in ${dir}:` : `Charter is already set up in ${dir}.`);
+      for (const step of steps) console.log(`- ${step}`);
       return;
     }
     case "mcp": {
@@ -100,6 +107,12 @@ async function main(argv: string[]) {
     }
     case "share": {
       const project = resolve(args[0] && !args[0].startsWith("--") ? args[0] : ".");
+      const vaultDir = join(project, ".charter");
+      if (existsSync(vaultDir) && isShared(vaultDir)) {
+        // Set up without a remote: publish now (REQ-027-txx).
+        console.log(await publishVault(vaultDir));
+        return;
+      }
       const { pushed, notes } = await shareVault(project);
       console.log(`Vault is now on the 'charter' branch, checked out at ${project}/.charter${pushed ? " and pushed" : ""}.`);
       for (const note of notes) console.log(`- ${note}`);

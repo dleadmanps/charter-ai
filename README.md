@@ -133,10 +133,21 @@ npm run tauri -w @charter/desktop dev   # native window (needs Rust)
 
 ### Use Charter in another project
 
+In the app, **Open…** a folder without a vault and click **Create**. Or from a terminal:
+
 ```bash
 node /path/to/charter-ai/packages/mcp/dist/cli.js init ~/Projects/my-app --name "My App"
-claude mcp add charter -- node /path/to/charter-ai/packages/mcp/dist/cli.js mcp --vault ~/Projects/my-app
 ```
+
+Either way, setup does everything, skipping whatever is already done (so it's safe on a folder with code):
+
+- `git init` (branch `main`) if the folder isn't a repository yet;
+- creates the vault, puts it on its own `charter` branch checked out at `.charter/`, and adds `.charter/` to `.gitignore`;
+- writes `.mcp.json` (keeping other servers) and Charter's rules in `CLAUDE.md`, so AI assistants started in the project are gated from the start;
+- makes the first commit on the code branch if it has none;
+- pushes `charter` if there's an `origin` remote. Without one, add a remote later and click **Share…** (or run `charter share`).
+
+Git needs a name and email first (`git config --global user.name …` / `user.email …`); without them setup stops before creating anything. The app asks once where your Charter folder is (the checkout with `packages/mcp`) for the AI connection; skip it and the project is still created, with a **Set up AI connection** button for later.
 
 This repo uses Charter on itself: see [`.charter/`](.charter) and [`.mcp.json`](.mcp.json).
 

@@ -25,7 +25,7 @@ fn ensure_line_endings(dir: &Path) -> Result<(), String> {
   fs::write(&path, format!("# Vault files stay LF on every platform.\n{EOL_RULE}\n{current}")).map_err(|e| e.to_string())
 }
 
-fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
   let mut cmd = Command::new("git");
   // No console window flashing up for each git call on Windows (REQ-026-5j2).
   #[cfg(windows)]
@@ -66,6 +66,8 @@ pub struct VaultInfo {
   identity: String,
   /// The project folder is a git repo, so the vault can be shared.
   can_share: bool,
+  /// The vault branch has been pushed (it has an upstream).
+  published: bool,
 }
 
 #[tauri::command(async)]
@@ -76,6 +78,7 @@ pub fn vault_info(dir: String) -> VaultInfo {
     shared: is_shared(&dir),
     identity: identity(&dir),
     can_share: git(&project, &["rev-parse", "--show-toplevel"]).is_ok(),
+    published: git(&dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok(),
   }
 }
 

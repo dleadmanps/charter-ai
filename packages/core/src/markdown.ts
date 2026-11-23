@@ -64,3 +64,34 @@ export function vaultTemplates(name: string): Record<string, string> {
     "trace.jsonl": "",
   };
 }
+
+/** Heading that marks Charter's section in a project's CLAUDE.md (REQ-027-txx). */
+export const CLAUDE_SECTION_HEADING = "## Charter scope gate";
+
+/** Charter's rules for AI assistants, added to a new project's CLAUDE.md. */
+export const CLAUDE_SECTION = `${CLAUDE_SECTION_HEADING}
+
+This project's scope (PRD, BRD, approved requirements) is kept by Charter in \`.charter/\`, on its own \`charter\` branch. The \`charter\` MCP server (see \`.mcp.json\`) reads it.
+
+- Charter does not infer. Before any change to behaviour or appearance (even small styling tweaks), call \`charter_check_change\` with the approved requirement that states it and the exact sentence quoted. If no requirement states it, it's a change request: call \`charter_propose_change\`, show the user only its \`report\` table, and wait for the decision with its \`waitCommand\`.
+- In-scope work: call \`charter_start_work\` first, run its \`watchCommand\` in the background, and if requirements change mid-task, stop and show the user only the change table.
+- Never edit \`.charter/\` by hand to widen scope. The user approves scope in the Charter app.
+`;
+
+/** CLAUDE.md with Charter's section added, or undefined when it already has one. */
+export function withClaudeSection(existing: string | undefined): string | undefined {
+  if (existing === undefined || existing.trim() === "") return `# Project\n\n${CLAUDE_SECTION}`;
+  if (existing.split(/\r?\n/).some((l) => l.trim() === CLAUDE_SECTION_HEADING)) return undefined;
+  return `${existing}${existing.endsWith("\n") ? "" : "\n"}\n${CLAUDE_SECTION}`;
+}
+
+/**
+ * .mcp.json with the `charter` server added, keeping every other entry; undefined when
+ * it already has one. Throws if the existing file isn't valid JSON.
+ */
+export function withMcpEntry(existing: string | undefined, cliPath: string): string | undefined {
+  const config = existing?.trim() ? (JSON.parse(existing) as { mcpServers?: Record<string, unknown> }) : {};
+  if (config.mcpServers?.charter) return undefined;
+  const next = { ...config, mcpServers: { ...(config.mcpServers ?? {}), charter: { command: "node", args: [cliPath, "mcp"] } } };
+  return `${JSON.stringify(next, null, 2)}\n`;
+}

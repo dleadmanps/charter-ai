@@ -1,3 +1,4 @@
+mod setup;
 mod sync;
 
 use serde::Serialize;
@@ -125,6 +126,10 @@ pub fn run() {
       open_vault,
       write_vault_file,
       remove_vault_file,
+      setup::setup_project,
+      setup::connect_ai,
+      setup::charter_cli,
+      setup::publish_vault,
       sync::vault_info,
       sync::sync_vault,
       sync::share_vault,

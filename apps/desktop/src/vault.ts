@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { parse } from "yaml";
-import { idSuffix, nextId, parseFrontmatter, renderFrontmatter, vaultTemplates } from "@charter/core/markdown";
+import {
+  CLAUDE_SECTION,
+  CLAUDE_SECTION_HEADING,
+  idSuffix,
+  nextId,
+  parseFrontmatter,
+  renderFrontmatter,
+  vaultTemplates,
+} from "@charter/core/markdown";
 
 export type DocKind = "prd" | "brd" | "requirement" | "exclusion" | "change" | "topic";
 export type Meta = Record<string, unknown> & { id?: string; title?: string; status?: string };
@@ -24,12 +32,15 @@ export interface Vault {
   identity: string;
   /** The project is a git repo, so its vault can be shared. */
   canShare: boolean;
+  /** The vault branch has been pushed to a remote. */
+  published: boolean;
 }
 
 interface VaultInfo {
   shared: boolean;
   identity: string;
   can_share: boolean;
+  published: boolean;
 }
 
 interface Snapshot {
@@ -80,7 +91,7 @@ export async function openVault(path: string): Promise<Vault> {
     docs.push({ rel: file.rel, kind, data, body: body.replace(/^\n+/, "") });
   }
   const info = await invoke<VaultInfo>("vault_info", { dir: snap.dir });
-  return { dir: snap.dir, project: snap.project, name, docs, shared: info.shared, identity: info.identity, canShare: info.can_share };
+  return { dir: snap.dir, project: snap.project, name, docs, shared: info.shared, identity: info.identity, canShare: info.can_share, published: info.published };
 }
 
 function write(dir: string, rel: string, content: string, createNew = false) {
@@ -91,11 +102,39 @@ export function saveDoc(vault: Vault, doc: Doc) {
   return write(vault.dir, doc.rel, renderFrontmatter(doc.data, doc.body));
 }
 
-export async function createVault(project: string, name: string) {
-  const dir = `${project.replace(/\/+$/, "")}/.charter`;
-  for (const [rel, content] of Object.entries(vaultTemplates(name))) {
-    await write(dir, rel, content, true);
-  }
+export interface SetupResult {
+  steps: string[];
+  aiConnected: boolean;
+}
+
+/**
+ * Set up a project completely (REQ-027-txx): git, the vault on its own `charter`
+ * branch, .gitignore, .mcp.json, CLAUDE.md, first commits, push when there's a remote.
+ */
+export async function setupProject(project: string, name: string, cliPath?: string): Promise<SetupResult> {
+  const r = await invoke<{ steps: string[]; ai_connected: boolean }>("setup_project", {
+    project,
+    templates: vaultTemplates(name),
+    cliPath: cliPath ?? null,
+    claudeSection: CLAUDE_SECTION,
+    claudeHeading: CLAUDE_SECTION_HEADING,
+  });
+  return { steps: r.steps, aiConnected: r.ai_connected };
+}
+
+/** Add Charter's MCP server and rules to a project set up without them. */
+export function connectAi(project: string, cliPath: string): Promise<string[]> {
+  return invoke<string[]>("connect_ai", { project, cliPath, claudeSection: CLAUDE_SECTION, claudeHeading: CLAUDE_SECTION_HEADING });
+}
+
+/** Charter's MCP entry point in a Charter folder; rejects if the folder isn't one. */
+export function charterCli(folder: string): Promise<string> {
+  return invoke<string>("charter_cli", { folder });
+}
+
+/** Push a vault set up without a remote, once the repo has one. */
+export function publishVault(vault: Vault): Promise<string> {
+  return invoke<string>("publish_vault", { dir: vault.dir });
 }
 
 const NEW_ITEM = {

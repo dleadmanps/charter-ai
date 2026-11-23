@@ -6,7 +6,10 @@ import {
   askQuestion,
   createItem,
   createTopic,
-  createVault,
+  charterCli,
+  connectAi,
+  publishVault,
+  setupProject,
   joinVault,
   NoVaultError,
   openVault,
@@ -28,6 +31,8 @@ import {
 } from "./vault";
 
 const LAST_PROJECT = "charter.lastProject";
+/** The Charter folder (with packages/mcp) new projects' AI connection points at (REQ-027-txx). */
+const CHARTER_FOLDER = "charter.folder";
 
 type Tab = "prd" | "brd" | "requirement";
 const TABS: { tab: Tab; label: string }[] = [
@@ -78,6 +83,8 @@ export function App() {
   selectedRef.current = selected;
   const [sync, setSync] = useState<{ at?: Date; error?: string }>({});
   const [notice, setNotice] = useState<string[] | null>(null);
+  // What the last project setup did (REQ-027-txx).
+  const [setupSummary, setSetupSummary] = useState<{ project: string; steps: string[]; aiConnected: boolean } | null>(null);
   const [menu, setMenu] = useState<{ doc: Doc; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("prd");
@@ -295,6 +302,58 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  /** Charter's MCP entry point: the remembered Charter folder, or ask for it (once it's set, it's remembered). */
+  async function charterCliPath(askIfUnset: boolean): Promise<string | null> {
+    const remembered = storage((s) => s.getItem(CHARTER_FOLDER));
+    if (remembered) {
+      try {
+        return await charterCli(remembered);
+      } catch {
+        storage((s) => s.removeItem(CHARTER_FOLDER));
+      }
+    }
+    if (!askIfUnset) return null;
+    const folder = await open({
+      directory: true,
+      title: "Where is Charter? Pick the Charter folder (the one with packages/mcp) so AI assistants can use it",
+    });
+    if (typeof folder !== "string") return null;
+    try {
+      const cli = await charterCli(folder);
+      storage((s) => s.setItem(CHARTER_FOLDER, folder));
+      return cli;
+    } catch (err) {
+      await message(String(err), { title: "Not a Charter folder", kind: "warning" });
+      return null;
+    }
+  }
+
+  /** Create: set up everything, then open the new project and show what was done. */
+  async function createProject(project: string, name: string) {
+    try {
+      setError(null);
+      const cli = await charterCliPath(true);
+      const result = await setupProject(project, name, cli ?? undefined);
+      setMissing(null);
+      await load(project);
+      setGeneration((g) => g + 1);
+      setSetupSummary({ project, ...result });
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function setUpAiConnection(project: string) {
+    const cli = await charterCliPath(true);
+    if (!cli) return;
+    try {
+      const steps = await connectAi(project, cli);
+      setSetupSummary((s) => ({ project, steps: [...(s?.project === project ? s.steps : []), ...steps], aiConnected: true }));
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
   async function removeEntry(doc: Doc) {
     const v = vaultRef.current;
     if (!v) return;
@@ -342,16 +401,7 @@ export function App() {
         <h1>Charter</h1>
         <CreateVault
           project={missing}
-          onCreate={async (name) => {
-            try {
-              await createVault(missing, name);
-              setMissing(null);
-              await load(missing);
-              setGeneration((g) => g + 1);
-            } catch (err) {
-              setError(String(err));
-            }
-          }}
+          onCreate={(name) => createProject(missing, name)}
           onCancel={() => {
             setMissing(null);
             setError(null);
@@ -370,14 +420,7 @@ export function App() {
         {missing ? (
           <CreateVault
             project={missing}
-            onCreate={async (name) => {
-              try {
-                await createVault(missing, name);
-                await load(missing);
-              } catch (err) {
-                setError(String(err));
-              }
-            }}
+            onCreate={(name) => createProject(missing, name)}
             onCancel={() => setMissing(null)}
           />
         ) : (
@@ -449,6 +492,24 @@ export function App() {
           <button type="button" onClick={() => void (vault.shared ? syncNow() : reload())}>
             {vault.shared ? "Sync" : "Reload"}
           </button>
+          {vault.shared && !vault.published && (
+            <button
+              type="button"
+              title="Push this project's 'charter' branch so teammates can join"
+              onClick={async () => {
+                try {
+                  setNotice(null);
+                  const done = await publishVault(vault);
+                  await load(vault.project, true);
+                  setSetupSummary({ project: vault.project, steps: [done], aiConnected: true });
+                } catch (err) {
+                  setError(String(err));
+                }
+              }}
+            >
+              Share…
+            </button>
+          )}
           {!vault.shared && vault.canShare && (
             <button
               type="button"
@@ -499,6 +560,29 @@ export function App() {
                   {n}
                 </div>
               ))}
+            </div>
+          )}
+          {setupSummary && setupSummary.project === vault.project && (
+            <div className="banner setup-summary">
+              <strong>Project set up.</strong>
+              <ul>
+                {setupSummary.steps.map((st) => (
+                  <li key={st} className="small">
+                    {st}
+                  </li>
+                ))}
+              </ul>
+              {!setupSummary.aiConnected && (
+                <div className="row">
+                  <span className="small unsaved">The AI connection is not set up yet.</span>
+                  <button type="button" className="primary" onClick={() => void setUpAiConnection(setupSummary.project)}>
+                    Set up AI connection
+                  </button>
+                </div>
+              )}
+              <button type="button" className="small" onClick={() => setSetupSummary(null)}>
+                Dismiss
+              </button>
             </div>
           )}
           {proposed > 0 && doc?.kind !== "change" && (

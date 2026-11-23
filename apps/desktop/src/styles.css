@@ -559,3 +559,16 @@ select {
 .doc-title-row .doc-title {
   margin: 0;
 }
+
+/* What project setup did (REQ-027-txx) */
+.setup-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.setup-summary ul {
+  margin: 0;
+  padding-left: 18px;
+}

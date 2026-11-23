@@ -1,11 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
   checkChange,
+  connectAi,
+  publishVault,
+  setupProject,
   findVault,
   initVault,
   acknowledgeChanges,
@@ -351,4 +355,104 @@ test("several changes to one requirement share a row", async () => {
   await writeFile(file, renderFrontmatter({ id: "REQ-009", title: "Desktop vault editor", status: "approved", topic: "TOP-001" }, "Edit the vault."));
   const [change] = await sessionChanges(await loadVault(dir), session);
   assert.equal(change.change, 'Title: "Vault editor" → "Desktop vault editor"; Status: draft → approved');
+});
+
+/** Run `fn` with git's global config replaced by `config` (an empty string means no identity). */
+async function withGlobalGit<T>(config: string, fn: () => Promise<T>): Promise<T> {
+  const file = join(await mkdtemp(join(tmpdir(), "charter-gitcfg-")), "config");
+  await writeFile(file, config);
+  const saved = { global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM };
+  process.env.GIT_CONFIG_GLOBAL = file;
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  try {
+    return await fn();
+  } finally {
+    if (saved.global === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = saved.global;
+    if (saved.nosystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+    else process.env.GIT_CONFIG_NOSYSTEM = saved.nosystem;
+  }
+}
+const IDENTITY = "[user]\n\tname = Dana\n\temail = d@x\n[init]\n\tdefaultBranch = main\n";
+const gitOut = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+test("setup: a new empty folder gets git, the vault branch, the AI connection and first commits", async () => {
+  const project = join(await mkdtemp(join(tmpdir(), "charter-setup-")), "my app");
+  await mkdir(project);
+  const remote = join(dirname(project), "remote.git");
+  await withGlobalGit(IDENTITY, async () => {
+    const result = await setupProject(project, { name: "My App", cliPath: "/opt/charter/cli.js" });
+    assert.equal(result.aiConnected, true);
+    assert.deepEqual(result.steps.slice(0, 3), [
+      "Created a git repository (branch main)",
+      "Created the Charter vault",
+      "Put the vault on its own branch 'charter', ignored by the code branches",
+    ]);
+    assert.match(result.steps.join("\n"), /No remote yet/);
+    assert.ok(isShared(join(project, ".charter")));
+    assert.equal(gitOut(project, "branch", "--show-current"), "main");
+    assert.deepEqual(gitOut(project, "ls-files").split("\n").sort(), [".gitignore", ".mcp.json", "CLAUDE.md"]);
+    assert.equal(gitOut(project, "status", "--porcelain"), "");
+    const mcp = JSON.parse(await readFile(join(project, ".mcp.json"), "utf8"));
+    assert.deepEqual(mcp.mcpServers.charter, { command: "node", args: ["/opt/charter/cli.js", "mcp"] });
+    assert.match(await readFile(join(project, "CLAUDE.md"), "utf8"), /^## Charter scope gate$/m);
+    assert.match(gitOut(join(project, ".charter"), "log", "--format=%s"), /Charter: start shared vault/);
+
+    // Running it again changes nothing.
+    assert.deepEqual((await setupProject(project, { name: "My App", cliPath: "/opt/charter/cli.js" })).steps, []);
+
+    // Share publishes once a remote exists.
+    await assert.rejects(publishVault(join(project, ".charter")), /Add a remote first/);
+    gitOut(dirname(project), "init", "-q", "--bare", remote);
+    gitOut(project, "remote", "add", "origin", remote);
+    assert.match(await publishVault(join(project, ".charter")), /Pushed 'charter' to origin/);
+    assert.ok(gitOut(remote, "branch", "--list", "charter"));
+  });
+});
+
+test("setup: an existing repo keeps its code, its other MCP servers and its CLAUDE.md", async () => {
+  const project = await mkdtemp(join(tmpdir(), "charter-setup-"));
+  const remote = `${project}-remote.git`;
+  await withGlobalGit(IDENTITY, async () => {
+    gitOut(project, "init", "-q", "-b", "main");
+    await writeFile(join(project, "app.js"), "1");
+    await writeFile(join(project, ".mcp.json"), JSON.stringify({ mcpServers: { other: { command: "x" } } }));
+    await writeFile(join(project, "CLAUDE.md"), "# My app\n\nUse tabs.\n");
+    gitOut(project, "add", "-A");
+    gitOut(project, "commit", "-qm", "code");
+    gitOut(project, "init", "-q", "--bare", remote);
+    gitOut(project, "remote", "add", "origin", remote);
+    await writeFile(join(project, "app.js"), "uncommitted work");
+
+    const { steps } = await setupProject(project, { name: "App", cliPath: "/c/cli.js" });
+    assert.ok(!steps.includes("Created a git repository (branch main)"));
+    assert.ok(steps.includes("Pushed 'charter' to origin, so teammates can join"));
+    assert.ok(!steps.some((s) => s.startsWith("First commit")), "no commit on a branch that has history");
+    assert.equal(await readFile(join(project, "app.js"), "utf8"), "uncommitted work");
+    const mcp = JSON.parse(await readFile(join(project, ".mcp.json"), "utf8"));
+    assert.deepEqual(Object.keys(mcp.mcpServers).sort(), ["charter", "other"]);
+    const claude = await readFile(join(project, "CLAUDE.md"), "utf8");
+    assert.match(claude, /^# My app\n\nUse tabs\.\n\n## Charter scope gate$/m);
+    assert.equal(gitOut(project, "log", "--format=%s"), "code");
+  });
+});
+
+test("setup: without a git name and email it stops before creating anything", async () => {
+  const project = await mkdtemp(join(tmpdir(), "charter-setup-"));
+  await withGlobalGit("", async () => {
+    await assert.rejects(setupProject(project, { name: "X" }), /git config --global user\.name/);
+  });
+  assert.ok(!existsSync(join(project, ".charter")));
+  assert.ok(!existsSync(join(project, ".git")));
+});
+
+test("setup: without Charter's location the AI connection is left for later", async () => {
+  const project = await mkdtemp(join(tmpdir(), "charter-setup-"));
+  await withGlobalGit(IDENTITY, async () => {
+    const result = await setupProject(project, { name: "X" });
+    assert.equal(result.aiConnected, false);
+    assert.ok(!existsSync(join(project, ".mcp.json")));
+    assert.deepEqual(gitOut(project, "ls-files").split("\n"), [".gitignore"]);
+    assert.deepEqual(await connectAi(project, "/c/cli.js"), ["Added the Charter MCP server to .mcp.json", "Added Charter's rules to CLAUDE.md"]);
+  });
 });
