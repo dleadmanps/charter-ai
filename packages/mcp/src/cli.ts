@@ -1,7 +1,18 @@
 #!/usr/bin/env node
 import { basename, resolve } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { initVault, joinVault, shareVault, syncVault, waitForDecision } from "@charter/core";
+import {
+  changeTable,
+  initVault,
+  joinVault,
+  loadSession,
+  loadVault,
+  sessionChanges,
+  shareVault,
+  syncVault,
+  waitForDecision,
+} from "@charter/core";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer, pullEvery, resolveVaultDir } from "./server.js";
 
 const USAGE = `Usage:
@@ -11,6 +22,8 @@ const USAGE = `Usage:
                                                Block until a change request is approved or
                                                rejected, print the decision as JSON. Exits 0
                                                when decided, 2 on timeout.
+  charter watch <WS-id> [--vault <dir>]        Block until requirements change during a work
+                                               session; print the change table as JSON
   charter share [dir]                          Move the vault onto its own 'charter' branch
                                                (checked out at .charter/) and push it
   charter join <repo-url> [dir]                Get a shared vault without the code
@@ -48,6 +61,42 @@ async function main(argv: string[]) {
       console.log(JSON.stringify(decision, null, 2));
       if (decision.status === "proposed") process.exitCode = 2;
       return;
+    }
+    case "watch": {
+      const id = args[0];
+      if (!id || id.startsWith("--")) throw new Error(USAGE);
+      const dir = resolveVaultDir(flag(args, "--vault"));
+      if (!dir) throw new Error("No Charter vault found.");
+      const pull = pullEvery(dir);
+      for (;;) {
+        await pull?.();
+        let session;
+        try {
+          session = await loadSession(dir, id);
+        } catch {
+          console.log(JSON.stringify({ session: id, ended: true }));
+          return; // The work was finished (charter_link_work ends the session).
+        }
+        const changes = await sessionChanges(await loadVault(dir), session);
+        if (changes.length) {
+          console.log(
+            JSON.stringify(
+              {
+                session: id,
+                requirementChanges: changes,
+                report: changeTable(changes),
+                next:
+                  "Requirements changed mid-task. Stop before your next step, show the user ONLY `report`, ask whether to " +
+                  "continue or change direction, and record their answer with charter_acknowledge_changes.",
+              },
+              null,
+              2,
+            ),
+          );
+          return;
+        }
+        await delay(2000);
+      }
     }
     case "share": {
       const project = resolve(args[0] && !args[0].startsWith("--") ? args[0] : ".");

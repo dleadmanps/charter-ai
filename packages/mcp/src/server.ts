@@ -3,7 +3,13 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
+  acknowledgeChanges,
   answerQuestion,
+  changeTable,
+  endWork,
+  loadSession,
+  sessionChanges,
+  startWork,
   checkChange,
   conflictTable,
   identity,
@@ -32,6 +38,17 @@ export function pullEvery(vaultDir: string, everyMs = 5000): (() => Promise<void
   };
 }
 
+/** Shell command that exits when requirements change during a work session (for background tasks). */
+export function watchCommand(vaultDir: string, sessionId: string): string {
+  const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  return `node ${quote(CLI_PATH)} watch ${sessionId} --vault ${quote(dirname(vaultDir))}`;
+}
+
+const SOFT_STOP =
+  "Requirements changed during this task. Stop before your next step. Show the user ONLY `report`, then ask one " +
+  "question: continue as planned, or change direction to match? Do not decide for them. Record their answer with " +
+  "charter_acknowledge_changes, then restart the watcher with the waitCommand it returns.";
+
 /** Shell command that blocks until a change request is decided (for background tasks). */
 export function waitCommand(vaultDir: string, id: string): string {
   const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -44,7 +61,11 @@ only when an approved requirement explicitly states it. Anything else is a chang
    description, the id of the approved requirement that states it, and the exact sentence from that
    requirement (quote). Charter verifies the quote word for word. Never stretch a requirement to fit.
    No requirement states it? Call with just the description. \`candidates\` only help you find one to cite.
-2. in_scope: build only what the quoted text states, then call charter_link_work. Nothing beyond the quote.
+2. in_scope: call charter_start_work with the requirement id(s), run its \`watchCommand\` in the background, build
+   only what the quoted text states, then call charter_link_work (this ends the session). Nothing beyond the quote.
+   If the watcher wakes you, or any Charter result has \`requirementChanges\`, requirements changed mid-task:
+   stop, show the user ONLY its \`report\` table, and ask whether to continue or change direction. Never decide
+   for them. Record the answer with charter_acknowledge_changes and restart the watcher.
 3. Anything else (not_covered, conflicts_with_exclusion): call charter_propose_change with the conflict and its
    parent topic, most specific first: an existing sub-topic that fits, else an existing topic, else a new
    sub-topic under an existing topic (new_topic_parent), else a new topic. Then
@@ -75,6 +96,19 @@ export function createServer(vaultPath?: string): McpServer {
   const server = new McpServer({ name: "charter", version: "0.1.0" }, { instructions: INSTRUCTIONS });
 
   // Reload on every call: the user edits the vault in the app while the assistant works.
+  // The work session this assistant (one MCP server per assistant session) is in, if any (REQ-021-9d3).
+  let activeSession: string | undefined;
+
+  async function pendingChanges(vault: Vault) {
+    if (!activeSession) return undefined;
+    try {
+      const changes = await sessionChanges(vault, await loadSession(vault.dir, activeSession));
+      return changes.length ? { report: changeTable(changes), next: SOFT_STOP } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function withVault<T>(fn: (vault: Vault) => Promise<T>) {
     const dir = resolveVaultDir(vaultPath);
     if (!dir) {
@@ -85,7 +119,10 @@ export function createServer(vaultPath?: string): McpServer {
     try {
       // Shared vault: pull first so the assistant sees teammates' latest scope (best effort).
       if (isShared(dir)) await syncVault(dir).catch(() => undefined);
-      return text(await fn(await loadVault(dir)));
+      const result = await fn(await loadVault(dir));
+      // Backstop for the watcher: every result during a work session carries pending requirement changes.
+      const changes = result && typeof result === "object" && !Array.isArray(result) ? await pendingChanges(await loadVault(dir)) : undefined;
+      return text(changes ? { ...result, requirementChanges: changes } : result);
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err));
     }
@@ -302,7 +339,66 @@ export function createServer(vaultPath?: string): McpServer {
       withVault(async (vault) => {
         const record = await linkWork(vault, input);
         if (isShared(vault.dir)) await syncVault(vault.dir).catch(() => undefined);
+        // Finishing the work ends the session.
+        if (activeSession) {
+          await endWork(vault.dir, activeSession);
+          activeSession = undefined;
+        }
         return record;
+      }),
+  );
+
+  server.registerTool(
+    "charter_start_work",
+    {
+      title: "Start work on approved requirements",
+      description:
+        "Call before building in-scope work. Records a snapshot of the requirements involved so changes made " +
+        "mid-task (here or by a teammate) are reported. Run the returned watchCommand in the background.",
+      inputSchema: {
+        requirements: z.array(z.string()).min(1).describe("Approved requirement ids this task implements"),
+        summary: z.string().min(3).describe("What you are about to build"),
+      },
+    },
+    ({ requirements, summary }) =>
+      withVault(async (vault) => {
+        if (activeSession) await endWork(vault.dir, activeSession);
+        const session = await startWork(vault, requirements, summary);
+        activeSession = session.id;
+        return {
+          session: session.id,
+          watching: { requirements: session.requirements, topics: session.topics },
+          watchCommand: watchCommand(vault.dir, session.id),
+          next: "Run watchCommand as a background command (it exits when requirements change), then build.",
+        };
+      }),
+  );
+
+  server.registerTool(
+    "charter_acknowledge_changes",
+    {
+      title: "Record the user's decision on mid-task requirement changes",
+      description:
+        "After showing the user the requirement changes table and asking them, record THEIR decision. Clears the " +
+        "reported changes and returns a watchCommand to restart the watcher.",
+      inputSchema: {
+        decision: z.enum(["continue", "change_direction"]).describe("What the user chose"),
+        note: z.string().optional().describe("What the user said, if anything beyond the choice"),
+      },
+    },
+    ({ decision, note }) =>
+      withVault(async (vault) => {
+        if (!activeSession) throw new Error("No active work session. Call charter_start_work first.");
+        const session = await acknowledgeChanges(vault, await loadSession(vault.dir, activeSession), decision, note);
+        return {
+          session: session.id,
+          decision,
+          watchCommand: watchCommand(vault.dir, session.id),
+          next:
+            decision === "change_direction"
+              ? "Adjust the work to match the changed requirements (check scope again for anything new), and restart the watcher."
+              : "Continue as planned, and restart the watcher.",
+        };
       }),
   );
 

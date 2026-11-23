@@ -8,7 +8,13 @@ import {
   checkChange,
   findVault,
   initVault,
+  acknowledgeChanges,
   answerQuestion,
+  changeTable,
+  endWork,
+  loadSession,
+  sessionChanges,
+  startWork,
   isShared,
   joinVault,
   linkWork,
@@ -255,4 +261,48 @@ test("sub-topics: one level deep, proposals can target or create them", async ()
     /one level deep. Use its parent TOP-001/,
   );
   await assert.rejects(proposeChange(vault, { ...base, newTopic: { title: "X", description: "x", parent: "TOP-404" } }), /Unknown parent/);
+});
+
+test("work sessions report mid-task requirement changes until acknowledged", async () => {
+  const dir = (await fixture()).dir;
+  await writeFile(
+    join(dir, "requirements", "REQ-001-tasks.md"),
+    renderFrontmatter(
+      { id: "REQ-001", title: "Create and complete tasks", status: "approved", topic: "TOP-001" },
+      "Users can create a task with a title and mark it complete.",
+    ),
+  );
+  let vault = await loadVault(dir);
+  await assert.rejects(startWork(vault, ["REQ-002"], "tags"), /Not approved requirement\(s\): REQ-002/);
+  const session = await startWork(vault, ["REQ-001"], "Build task completion");
+  assert.match(await readFile(join(dir, ".gitignore"), "utf8"), /^\.sessions\/$/m);
+  assert.deepEqual(await sessionChanges(vault, session), []);
+
+  // Meanwhile: a requirement is approved in the same topic, the task's own requirement is edited, an exclusion is added.
+  await writeFile(
+    join(dir, "requirements", "REQ-003.md"),
+    renderFrontmatter({ id: "REQ-003", title: "Undo completion", status: "approved", topic: "TOP-001", approved_by: "Bea" }, "Users can un-complete a task."),
+  );
+  await writeFile(join(dir, "requirements", "REQ-004.md"), renderFrontmatter({ id: "REQ-004", title: "Draft idea", status: "draft", topic: "TOP-001" }, "Maybe."));
+  await writeFile(
+    join(dir, "requirements", "REQ-001-tasks.md"),
+    renderFrontmatter({ id: "REQ-001", title: "Create and complete tasks", status: "approved", topic: "TOP-001" }, "Users can create a task and mark it complete with a checkbox."),
+  );
+  await writeFile(join(dir, "exclusions", "OOS-002.md"), renderFrontmatter({ id: "OOS-002", title: "No reminders" }, "No reminders."));
+
+  vault = await loadVault(dir);
+  const changes = await sessionChanges(vault, session);
+  const rows = Object.fromEntries(changes.map((c) => [c.requirement, c]));
+  assert.equal(rows["REQ-003 Undo completion"].change, "Approved (same topic: Tasks)");
+  assert.equal(rows["REQ-003 Undo completion"].by, "Bea");
+  assert.match(rows["REQ-001 Create and complete tasks"].change, /Edited or re-statused, now approved \(a requirement this task implements\)/);
+  assert.equal(rows["OOS-002 No reminders"].change, "New exclusion");
+  assert.equal(rows["REQ-004 Draft idea"], undefined, "new drafts are not reported");
+  assert.match(changeTable(changes), /^\| Requirement \| Change \| By \|\n\|---\|---\|---\|\n/);
+
+  const acked = await acknowledgeChanges(vault, session, "continue");
+  assert.deepEqual(await sessionChanges(vault, acked), []);
+  assert.equal((await loadSession(dir, session.id)).acknowledgements[0].decision, "continue");
+  await endWork(dir, session.id);
+  await assert.rejects(loadSession(dir, session.id), /No active work session/);
 });

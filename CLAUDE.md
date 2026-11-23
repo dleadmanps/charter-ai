@@ -6,3 +6,4 @@ Charter is built under its own scope gate. The `charter` MCP server (see `.mcp.j
 - Never edit `.charter/` by hand to widen scope. The user approves scope.
 - Run `npm run build` first so `packages/mcp/dist` exists, and `npm test` before committing.
 - TypeScript 7: Node types are listed explicitly in `tsconfig.base.json` (`"types": ["node"]`).
+- In-scope work: call `charter_start_work` first, run its `watchCommand` in the background, and if requirements change mid-task, stop and show the user only the change table.

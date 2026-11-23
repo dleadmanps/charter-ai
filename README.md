@@ -46,7 +46,9 @@ Only `approved` and `done` requirements count as in scope.
 | `charter_propose_change` | Records an out-of-scope request as a `proposed` change request under a parent topic (existing, or a new one when none fits), and returns a `waitCommand` |
 | `charter_wait_for_decision` | Blocks until a change request is approved, rejected or gets a question (with a timeout) |
 | `charter_answer_question` | Submits the user's answer to a reviewer's question and revises the request with it |
-| `charter_link_work` | Links finished work to the requirement ids it serves |
+| `charter_start_work` | Starts a work session on approved requirements and returns a `watchCommand` that wakes the agent if they change mid-task |
+| `charter_acknowledge_changes` | Records the user's decision (continue, or change direction) on mid-task requirement changes |
+| `charter_link_work` | Links finished work to the requirement ids it serves, and ends the work session |
 
 ### Approving resumes the agent
 
@@ -64,6 +66,16 @@ This needs the assistant's session to still be open. A closed session is not res
 Requirements are grouped under parent topics (`topics/TOP-xxx.md`). When the AI proposes a change, it must pick an existing topic, or propose a new one when nothing fits. Charter never picks a topic itself. The reviewer sees the topic on the change request and can change it before approving. Approving files the new requirement under that topic, and creates the topic first if it's new. In the app, the Requirements tab groups requirements under collapsible topic headings, with search. You can also move a requirement to another topic, or right-click a topic to rename or remove it.
 
 **Sub-topics.** A topic can have sub-topics, one level deep (a topic file with `parent: TOP-xxx`). New requests use the most specific fit: an existing sub-topic, then an existing topic, then a new sub-topic (`new_topic_parent`), then a new topic. In the app, sub-topics are nested under their topic. Right-click a topic and choose **New sub-topic** to add one.
+
+### Mid-task requirement changes
+
+Before building, the agent calls `charter_start_work` with the requirements the task implements, and runs the returned `charter watch` command in the background. The watcher wakes the agent if, during the task, someone approves, edits or removes a requirement in the same topic or sub-topic, changes one of the task's own requirements, or adds an exclusion. That includes teammates, through sync. Every Charter reply during the session also carries pending changes as a backstop. The agent then pauses, shows the developer only this table, and asks whether to continue or change direction:
+
+| Requirement | Change | By |
+|---|---|---|
+| REQ-021-abc Gift card payments | Approved (same topic: Checkout) | Bea |
+
+The answer is recorded with `charter_acknowledge_changes`. Sessions are local to the machine (`.charter/.sessions/`, git-ignored). This is a soft stop: file edits aren't blocked.
 
 ### Clarifying questions
 
