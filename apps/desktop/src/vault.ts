@@ -142,6 +142,11 @@ export async function rejectChange(vault: Vault, cr: Doc) {
   await saveDoc(vault, { ...cr, data: { ...cr.data, status: "rejected", decided: today(), decided_by: vault.identity } });
 }
 
+/** Delete a requirement, exclusion or change request. */
+export function removeDoc(vault: Vault, doc: Doc) {
+  return invoke<void>("remove_vault_file", { dir: vault.dir, rel: doc.rel });
+}
+
 export interface SyncResult {
   received: boolean;
   pushed: boolean;

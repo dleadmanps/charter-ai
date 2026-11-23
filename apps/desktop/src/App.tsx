@@ -10,6 +10,7 @@ import {
   openVault,
   PRIORITIES,
   rejectChange,
+  removeDoc,
   REQUIREMENT_STATUSES,
   saveDoc,
   shareVault,
@@ -55,6 +56,7 @@ export function App() {
   selectedRef.current = selected;
   const [sync, setSync] = useState<{ at?: Date; error?: string }>({});
   const [notice, setNotice] = useState<string[] | null>(null);
+  const [menu, setMenu] = useState<{ doc: Doc; x: number; y: number } | null>(null);
   const syncing = useRef(false);
   const needsReload = useRef(false);
   const pushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -126,6 +128,23 @@ export function App() {
     return () => clearInterval(timer);
   }, [vault?.shared, vault?.dir, syncNow]);
 
+  // Close the context menu on any click, scroll or Escape.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("click", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [menu]);
+
   const waiting = vault?.docs.filter((d) => d.kind === "change" && d.data.status === "proposed") ?? [];
   useEffect(() => {
     document.title = waiting.length ? `Charter (${waiting.length} waiting)` : "Charter";
@@ -177,6 +196,24 @@ export function App() {
     pending.current.clear();
     if (!v) return;
     await Promise.all(rels.map((rel) => v.docs.find((d) => d.rel === rel)).flatMap((d) => (d ? [saveDoc(v, d)] : [])));
+  }
+
+  async function removeEntry(doc: Doc) {
+    const v = vaultRef.current;
+    if (!v) return;
+    const name = `${doc.data.id ?? ""} "${label(doc)}"`.trim();
+    const inScope = doc.kind === "requirement" && (doc.data.status === "approved" || doc.data.status === "done");
+    const ok = await ask(
+      [
+        `Remove ${name}? Its file is deleted.`,
+        inScope ? "It is approved, so this also takes it out of scope." : "",
+        v.shared ? "It is removed for your teammates too." : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+      { title: "Remove entry", kind: "warning", okLabel: "Remove", cancelLabel: "Cancel" },
+    );
+    if (ok) await run(() => removeDoc(v, doc));
   }
 
   async function run(action: () => Promise<string | void>) {
@@ -283,6 +320,7 @@ export function App() {
           kinds={["requirement"]}
           selected={selected}
           onSelect={setSelected}
+          onMenu={(doc, x, y) => setMenu({ doc, x, y })}
           onAdd={() => run(async () => (await createItem(vault, "requirement")).rel)}
         />
         <Section
@@ -291,6 +329,7 @@ export function App() {
           kinds={["exclusion"]}
           selected={selected}
           onSelect={setSelected}
+          onMenu={(doc, x, y) => setMenu({ doc, x, y })}
           onAdd={() => run(async () => (await createItem(vault, "exclusion")).rel)}
         />
         <Section
@@ -299,9 +338,30 @@ export function App() {
           kinds={["change"]}
           selected={selected}
           onSelect={setSelected}
+          onMenu={(doc, x, y) => setMenu({ doc, x, y })}
           empty="None yet. The AI assistant files these when asked for out-of-scope work."
         />
       </aside>
+
+      {menu && (
+        <div
+          className="context-menu"
+          style={{ left: Math.min(menu.x, window.innerWidth - 176), top: Math.min(menu.y, window.innerHeight - 48) }}
+          role="menu"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="danger"
+            onClick={() => {
+              setMenu(null);
+              void removeEntry(menu.doc);
+            }}
+          >
+            Remove {menu.doc.data.id}
+          </button>
+        </div>
+      )}
 
       <main className="editor">
         {notice && (
@@ -351,6 +411,7 @@ function Section(props: {
   selected: string | null;
   onSelect: (rel: string) => void;
   onAdd?: () => void;
+  onMenu?: (doc: Doc, x: number, y: number) => void;
   empty?: string;
 }) {
   const docs = props.vault.docs.filter((d) => props.kinds.includes(d.kind));
@@ -371,6 +432,11 @@ function Section(props: {
           type="button"
           className={`item ${d.rel === props.selected ? "active" : ""}`}
           onClick={() => props.onSelect(d.rel)}
+          onContextMenu={(e) => {
+            if (!props.onMenu) return;
+            e.preventDefault();
+            props.onMenu(d, e.clientX, e.clientY);
+          }}
         >
           {d.data.id && <span className="id">{d.data.id}</span>}
           <span className="title">{label(d)}</span>

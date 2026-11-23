@@ -330,3 +330,31 @@ select {
   border-color: var(--accent);
   color: var(--accent);
 }
+
+.context-menu {
+  position: fixed;
+  z-index: 10;
+  min-width: 160px;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.18);
+}
+
+.context-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 6px 10px;
+}
+
+.context-menu button:hover {
+  background: var(--panel);
+}
+
+.context-menu .danger {
+  color: var(--bad);
+}

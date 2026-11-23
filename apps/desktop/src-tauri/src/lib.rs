@@ -105,6 +105,18 @@ fn write_vault_file(dir: String, rel: String, content: String, create_new: bool)
   file.write_all(content.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// Delete one entry (requirement, exclusion or change request). The PRD, BRD,
+/// config and trace log can never be removed this way.
+#[tauri::command]
+fn remove_vault_file(dir: String, rel: String) -> Result<(), String> {
+  let folder = rel.split('/').next().unwrap_or("");
+  if !DOC_FOLDERS.contains(&folder) || !rel.ends_with(".md") {
+    return Err(format!("Only requirements, exclusions and change requests can be removed: {rel}"));
+  }
+  let path = safe_path(&dir, &rel)?;
+  fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
@@ -112,6 +124,7 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       open_vault,
       write_vault_file,
+      remove_vault_file,
       sync::vault_info,
       sync::sync_vault,
       sync::share_vault,
@@ -143,6 +156,23 @@ mod tests {
     assert!(safe_path(dir, "/etc/passwd.md").is_err());
     assert!(safe_path(dir, "run.sh").is_err());
     assert!(safe_path("/tmp/project", "prd.md").is_err());
+  }
+
+  #[test]
+  fn remove_only_deletes_entries() {
+    let root = std::env::temp_dir().join(format!("charter-rm-{}", std::process::id()));
+    let dir = root.join(VAULT_DIR);
+    let dir_s = dir.to_string_lossy().into_owned();
+    let _ = fs::remove_dir_all(&root);
+    write_vault_file(dir_s.clone(), "prd.md".into(), "prd".into(), true).unwrap();
+    write_vault_file(dir_s.clone(), "exclusions/OOS-004.md".into(), "x".into(), true).unwrap();
+    assert!(remove_vault_file(dir_s.clone(), "prd.md".into()).is_err());
+    assert!(remove_vault_file(dir_s.clone(), "trace.jsonl".into()).is_err());
+    assert!(remove_vault_file(dir_s.clone(), "exclusions/../prd.md".into()).is_err());
+    remove_vault_file(dir_s.clone(), "exclusions/OOS-004.md".into()).unwrap();
+    assert!(!dir.join("exclusions/OOS-004.md").exists());
+    assert!(dir.join("prd.md").exists());
+    fs::remove_dir_all(&root).unwrap();
   }
 
   #[test]
