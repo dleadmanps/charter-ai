@@ -523,7 +523,7 @@ function Header(props: {
     return <h1 className="doc-title">{doc.kind === "prd" ? "Product requirements" : "Business requirements"}</h1>;
   }
   return (
-    <div className="doc-header">
+    <div className={`doc-header kind-${doc.kind}`}>
       <div className="row">
         <span className="id">{doc.data.id}</span>
         <input

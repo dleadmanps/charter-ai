@@ -456,8 +456,8 @@ select {
   border-top: 1px solid var(--line);
 }
 
-/* Change request entries read in the accent red. */
+/* Change request ids beside their titles read in the accent red (REQ-012-fcm). */
 .item.kind-change .id,
-.item.kind-change .title {
+.doc-header.kind-change .id {
   color: var(--accent);
 }
