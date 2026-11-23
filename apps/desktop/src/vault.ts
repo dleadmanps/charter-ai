@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { parse } from "yaml";
-import { nextId, parseFrontmatter, renderFrontmatter, vaultTemplates } from "@charter/core/markdown";
+import { idSuffix, nextId, parseFrontmatter, renderFrontmatter, vaultTemplates } from "@charter/core/markdown";
 
 export type DocKind = "prd" | "brd" | "requirement" | "exclusion" | "change";
 export type Meta = Record<string, unknown> & { id?: string; title?: string; status?: string };
@@ -18,6 +18,18 @@ export interface Vault {
   project: string;
   name: string;
   docs: Doc[];
+  /** `.charter/` is its own checkout of the `charter` branch, synced with teammates. */
+  shared: boolean;
+  /** Who is using the app (git user.name), recorded on decisions. */
+  identity: string;
+  /** The project is a git repo, so its vault can be shared. */
+  canShare: boolean;
+}
+
+interface VaultInfo {
+  shared: boolean;
+  identity: string;
+  can_share: boolean;
 }
 
 interface Snapshot {
@@ -66,7 +78,8 @@ export async function openVault(path: string): Promise<Vault> {
     if (kind !== "prd" && kind !== "brd" && typeof data.id !== "string") continue;
     docs.push({ rel: file.rel, kind, data, body: body.replace(/^\n+/, "") });
   }
-  return { dir: snap.dir, project: snap.project, name, docs };
+  const info = await invoke<VaultInfo>("vault_info", { dir: snap.dir });
+  return { dir: snap.dir, project: snap.project, name, docs, shared: info.shared, identity: info.identity, canShare: info.can_share };
 }
 
 function write(dir: string, rel: string, content: string, createNew = false) {
@@ -95,7 +108,8 @@ function itemsOf(vault: Vault, kind: DocKind) {
 
 export async function createItem(vault: Vault, kind: "requirement" | "exclusion", fields: Meta = {}, body = "") {
   const spec = NEW_ITEM[kind];
-  const id = nextId(spec.prefix, itemsOf(vault, kind));
+  // Shared vaults get a random suffix so two devices never create the same id.
+  const id = nextId(spec.prefix, itemsOf(vault, kind), vault.shared ? idSuffix() : undefined);
   const data: Meta =
     kind === "requirement"
       ? { id, title: spec.title, status: "draft", priority: "should", ...fields }
@@ -118,14 +132,34 @@ export async function approveChange(vault: Vault, cr: Doc): Promise<Doc> {
   );
   const updated: Doc = {
     ...cr,
-    data: { ...cr.data, status: "approved", decided: today(), requirement: req.data.id },
+    data: { ...cr.data, status: "approved", decided: today(), decided_by: vault.identity, requirement: req.data.id },
   };
   await saveDoc(vault, updated);
   return req;
 }
 
 export async function rejectChange(vault: Vault, cr: Doc) {
-  await saveDoc(vault, { ...cr, data: { ...cr.data, status: "rejected", decided: today() } });
+  await saveDoc(vault, { ...cr, data: { ...cr.data, status: "rejected", decided: today(), decided_by: vault.identity } });
+}
+
+export interface SyncResult {
+  received: boolean;
+  pushed: boolean;
+}
+
+/** Commit, pull and push a shared vault. No-op for a local-only vault. */
+export function syncVault(vault: Vault) {
+  return invoke<SyncResult>("sync_vault", { dir: vault.dir });
+}
+
+/** Move the vault onto its own branch and push it. Returns notes about the code branch. */
+export function shareVault(vault: Vault) {
+  return invoke<string[]>("share_vault", { project: vault.project });
+}
+
+/** Clone only the shared vault (no code) into `<project>/.charter`. Returns the project path. */
+export function joinVault(url: string, project: string) {
+  return invoke<string>("join_vault", { url, project });
 }
 
 function today() {

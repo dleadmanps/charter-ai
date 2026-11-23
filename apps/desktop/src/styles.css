@@ -309,3 +309,24 @@ select {
 .cm-host .cm-cursor {
   border-left-color: var(--text);
 }
+
+.sync {
+  margin: 0 6px 4px;
+}
+
+.banner {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.banner.attention {
+  border-color: var(--accent);
+  color: var(--accent);
+}

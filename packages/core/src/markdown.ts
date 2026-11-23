@@ -28,14 +28,23 @@ export function slugify(title: string): string {
   );
 }
 
-/** Next free id for a prefix, e.g. `REQ-004` after REQ-001..REQ-003. */
-export function nextId(prefix: string, existing: { data: { id: string } }[]): string {
-  const pattern = new RegExp(`^${prefix}-(\\d+)$`);
+/**
+ * Next free id for a prefix, e.g. `REQ-004` after REQ-001..REQ-003.
+ * Shared vaults pass a `suffix` (e.g. `REQ-004-k3f`) so two devices creating an
+ * item at the same moment never produce the same id.
+ */
+export function nextId(prefix: string, existing: { data: { id: string } }[], suffix?: string): string {
+  const pattern = new RegExp(`^${prefix}-(\\d+)(?:-[a-z0-9]+)?$`);
   const max = existing.reduce((m, d) => {
     const n = pattern.exec(d.data.id)?.[1];
     return n ? Math.max(m, Number(n)) : m;
   }, 0);
-  return `${prefix}-${String(max + 1).padStart(3, "0")}`;
+  return `${prefix}-${String(max + 1).padStart(3, "0")}${suffix ? `-${suffix}` : ""}`;
+}
+
+/** Short random id suffix for shared vaults. */
+export function idSuffix(): string {
+  return Math.random().toString(36).slice(2, 5).padEnd(3, "0");
 }
 
 export const FORMAT_VERSION = 1;

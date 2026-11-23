@@ -2,7 +2,8 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { nextId, renderFrontmatter, slugify } from "./markdown.js";
+import { idSuffix, nextId, renderFrontmatter, slugify } from "./markdown.js";
+import { isShared } from "./sync.js";
 import { loadVault } from "./vault.js";
 import type { ChangeRequestMeta, TraceEntry, Vault } from "./types.js";
 
@@ -19,7 +20,7 @@ export interface ProposeChangeInput {
  * Only a human, in the app, moves it to approved or rejected.
  */
 export async function proposeChange(vault: Vault, input: ProposeChangeInput): Promise<ChangeRequestMeta & { path: string }> {
-  const id = nextId("CR", vault.changes);
+  const id = nextId("CR", vault.changes, isShared(vault.dir) ? idSuffix() : undefined);
   const meta: ChangeRequestMeta = {
     id,
     title: input.title,
@@ -82,6 +83,8 @@ export interface WaitOptions {
   pollMs?: number;
   signal?: AbortSignal;
   onPoll?: (elapsedMs: number) => void;
+  /** Runs before each read, e.g. to pull a shared vault so remote decisions arrive. */
+  beforePoll?: () => Promise<void>;
 }
 
 /**
@@ -89,9 +92,10 @@ export interface WaitOptions {
  * Re-reads the vault each poll, so it sees decisions made by any process.
  */
 export async function waitForDecision(vaultDir: string, id: string, options: WaitOptions = {}): Promise<ChangeDecision> {
-  const { timeoutMs, pollMs = 1000, signal, onPoll } = options;
+  const { timeoutMs, pollMs = 1000, signal, onPoll, beforePoll } = options;
   const started = Date.now();
   for (;;) {
+    await beforePoll?.();
     const vault = await loadVault(vaultDir);
     const cr = vault.changes.find((c) => c.data.id === id);
     if (!cr) throw new Error(`No change request with id ${id}`);

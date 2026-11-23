@@ -1,3 +1,5 @@
+mod sync;
+
 use serde::Serialize;
 use std::fs;
 use std::io::Write;
@@ -107,7 +109,14 @@ fn write_vault_file(dir: String, rel: String, content: String, create_new: bool)
 pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
-    .invoke_handler(tauri::generate_handler![open_vault, write_vault_file])
+    .invoke_handler(tauri::generate_handler![
+      open_vault,
+      write_vault_file,
+      sync::vault_info,
+      sync::sync_vault,
+      sync::share_vault,
+      sync::join_vault
+    ])
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(

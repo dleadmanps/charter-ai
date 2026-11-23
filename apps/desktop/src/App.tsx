@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import { Editor } from "./Editor";
 import {
   approveChange,
   createItem,
   createVault,
+  joinVault,
   NoVaultError,
   openVault,
   PRIORITIES,
   rejectChange,
   REQUIREMENT_STATUSES,
   saveDoc,
+  shareVault,
+  syncVault,
   type Doc,
   type DocKind,
   type Meta,
@@ -19,6 +22,10 @@ import {
 
 const LAST_PROJECT = "charter.lastProject";
 const SAVE_DELAY_MS = 400;
+/** How often a shared vault pulls teammates' changes. */
+const SYNC_INTERVAL_MS = 7000;
+/** Delay before pushing local edits, so a burst of typing becomes one commit. */
+const PUSH_DELAY_MS = 1500;
 
 function storage(action: (s: Storage) => string | null | void) {
   try {
@@ -44,6 +51,13 @@ export function App() {
   const pending = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const vaultRef = useRef(vault);
   vaultRef.current = vault;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const [sync, setSync] = useState<{ at?: Date; error?: string }>({});
+  const [notice, setNotice] = useState<string[] | null>(null);
+  const syncing = useRef(false);
+  const needsReload = useRef(false);
+  const pushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const load = useCallback(async (path: string, quiet = false) => {
     try {
@@ -67,16 +81,55 @@ export function App() {
     if (last) void load(last, true);
   }, [load]);
 
-  // Pick up change requests the AI assistant wrote while the window was in the background.
+  // Pick up change requests the AI assistant (or a teammate) wrote meanwhile.
   const reload = useCallback(async () => {
     const current = vaultRef.current;
-    if (!current || pending.current.size > 0) return;
-    const before = new Map(current.docs.map((d) => [d.rel, d.body + JSON.stringify(d.data)]));
+    if (!current) return;
+    if (pending.current.size > 0) {
+      needsReload.current = true;
+      return;
+    }
+    needsReload.current = false;
+    const fingerprint = (d?: Doc) => (d ? d.body + JSON.stringify(d.data) : "");
+    const before = fingerprint(current.docs.find((d) => d.rel === selectedRef.current));
     const next = await load(current.project, true);
-    if (next?.docs.some((d) => before.get(d.rel) !== d.body + JSON.stringify(d.data))) {
+    // Only remount the editor when the open document itself changed on disk.
+    if (next && fingerprint(next.docs.find((d) => d.rel === selectedRef.current)) !== before) {
       setGeneration((g) => g + 1);
     }
   }, [load]);
+
+  const syncNow = useCallback(async () => {
+    const v = vaultRef.current;
+    if (!v?.shared || syncing.current) return;
+    syncing.current = true;
+    try {
+      const result = await syncVault(v);
+      setSync({ at: new Date() });
+      if (result.received) await reload();
+    } catch (err) {
+      setSync({ error: String(err) });
+    } finally {
+      syncing.current = false;
+    }
+  }, [reload]);
+
+  function pushSoon() {
+    clearTimeout(pushTimer.current);
+    pushTimer.current = setTimeout(() => void syncNow(), PUSH_DELAY_MS);
+  }
+
+  useEffect(() => {
+    if (!vault?.shared) return;
+    void syncNow();
+    const timer = setInterval(() => void syncNow(), SYNC_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [vault?.shared, vault?.dir, syncNow]);
+
+  const waiting = vault?.docs.filter((d) => d.kind === "change" && d.data.status === "proposed") ?? [];
+  useEffect(() => {
+    document.title = waiting.length ? `Charter (${waiting.length} waiting)` : "Charter";
+  }, [waiting.length]);
 
   useEffect(() => {
     const onFocus = () => void reload();
@@ -103,7 +156,13 @@ export function App() {
         setTimeout(() => {
           pending.current.delete(rel);
           const doc = docs.find((d) => d.rel === rel);
-          if (doc) saveDoc(next, doc).catch((e) => setError(`Save failed: ${e}`));
+          if (!doc) return;
+          saveDoc(next, doc)
+            .then(() => {
+              pushSoon();
+              if (needsReload.current && pending.current.size === 0) void reload();
+            })
+            .catch((e) => setError(`Save failed: ${e}`));
         }, SAVE_DELAY_MS),
       );
       return next;
@@ -128,6 +187,7 @@ export function App() {
       await load(vault.project);
       if (select) setSelected(select);
       setGeneration((g) => g + 1);
+      void syncNow();
     } catch (err) {
       setError(String(err));
     }
@@ -152,9 +212,21 @@ export function App() {
             onCancel={() => setMissing(null)}
           />
         ) : (
-          <button className="primary" type="button" onClick={pickFolder}>
-            Open project folder
-          </button>
+          <>
+            <button className="primary" type="button" onClick={pickFolder}>
+              Open project folder
+            </button>
+            <JoinVault
+              onJoin={async (url, parent) => {
+                try {
+                  const name = url.replace(/\/+$/, "").split("/").pop()?.replace(/\.git$/, "") || "project";
+                  await load(await joinVault(url, `${parent.replace(/\/+$/, "")}/${name}`));
+                } catch (err) {
+                  setError(String(err));
+                }
+              }}
+            />
+          </>
         )}
         {error && <p className="error">{error}</p>}
       </div>
@@ -162,7 +234,7 @@ export function App() {
   }
 
   const doc = vault.docs.find((d) => d.rel === selected) ?? null;
-  const proposed = vault.docs.filter((d) => d.kind === "change" && d.data.status === "proposed").length;
+  const proposed = waiting.length;
 
   return (
     <div className="layout">
@@ -177,10 +249,33 @@ export function App() {
           <button type="button" onClick={pickFolder}>
             Open…
           </button>
-          <button type="button" onClick={() => void reload()}>
-            Reload
+          <button type="button" onClick={() => void (vault.shared ? syncNow() : reload())}>
+            {vault.shared ? "Sync" : "Reload"}
           </button>
+          {!vault.shared && vault.canShare && (
+            <button
+              type="button"
+              title="Move the vault to its own git branch so teammates can join"
+              onClick={async () => {
+                const ok = await ask(
+                  "Charter will move .charter/ onto its own 'charter' branch, stop tracking it on your code branch " +
+                    "(staged, not committed), and push the branch to origin. Your code and uncommitted work are not touched.",
+                  { title: "Share this vault with your team?", kind: "info", okLabel: "Share", cancelLabel: "Cancel" },
+                );
+                if (ok) await run(async () => setNotice(await shareVault(vault)));
+              }}
+            >
+              Share…
+            </button>
+          )}
         </div>
+        <p className={`sync small ${sync.error ? "error" : "muted"}`} title={sync.error}>
+          {vault.shared
+            ? sync.error
+              ? "Sync failed. Hover for details."
+              : `Shared as ${vault.identity}${sync.at ? ` · synced ${sync.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
+            : "Local only"}
+        </p>
         <Section title="Documents" vault={vault} kinds={["prd", "brd"]} selected={selected} onSelect={setSelected} />
         <Section
           title="Requirements"
@@ -209,6 +304,22 @@ export function App() {
       </aside>
 
       <main className="editor">
+        {notice && (
+          <div className="banner" onClick={() => setNotice(null)}>
+            <strong>Vault shared.</strong> Teammates can join with this repo's URL.
+            {notice.map((n) => (
+              <div key={n} className="small">
+                {n}
+              </div>
+            ))}
+          </div>
+        )}
+        {proposed > 0 && waiting[0].rel !== selected && (
+          <button type="button" className="banner attention" onClick={() => setSelected(waiting[0].rel)}>
+            {proposed === 1 ? "1 change request needs" : `${proposed} change requests need`} your approval:{" "}
+            <strong>{label(waiting[0])}</strong>
+          </button>
+        )}
         {error && (
           <p className="error" onClick={() => setError(null)}>
             {error}
@@ -370,6 +481,47 @@ function CreateVault(props: { project: string; onCreate: (name: string) => void;
         </button>
         <button type="button" onClick={props.onCancel}>
           Choose another folder
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function JoinVault(props: { onJoin: (url: string, parent: string) => void }) {
+  const [openForm, setOpenForm] = useState(false);
+  const [url, setUrl] = useState("");
+  if (!openForm) {
+    return (
+      <button type="button" onClick={() => setOpenForm(true)}>
+        Join a shared project
+      </button>
+    );
+  }
+  return (
+    <div className="create">
+      <label>
+        Repository URL
+        <input
+          value={url}
+          placeholder="https://github.com/team/project.git"
+          onChange={(e) => setUrl(e.target.value)}
+        />
+      </label>
+      <p className="muted small">Only the project's Charter vault is downloaded, not its code.</p>
+      <div className="row">
+        <button
+          className="primary"
+          type="button"
+          disabled={!url.trim()}
+          onClick={async () => {
+            const parent = await open({ directory: true, title: "Choose where to put the project" });
+            if (typeof parent === "string") props.onJoin(url.trim(), parent);
+          }}
+        >
+          Choose folder and join
+        </button>
+        <button type="button" onClick={() => setOpenForm(false)}>
+          Cancel
         </button>
       </div>
     </div>

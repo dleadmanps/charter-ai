@@ -55,6 +55,23 @@ When the assistant proposes a change, it doesn't just stop. It waits for your de
 
 This needs the assistant's session to still be open. A closed session is not restarted.
 
+### Working as a team
+
+A developer and a business analyst can share one vault from different devices. Git is the transport, and the vault lives on its **own `charter` branch**, so syncing never touches the code.
+
+```
+developer's AI ── proposes CR ──▶ charter branch ◀── approves in the app ── analyst
+       ▲                                │
+       └──── charter wait (fetches) ────┘   resumes as soon as it's approved
+```
+
+- **Share**: click **Share…** in the app, or run `charter share` in the project. `.charter/` becomes a worktree of the `charter` branch and is pushed. The code branch stops tracking `.charter/` and ignores it; those changes are staged for you to commit.
+- **Join**: on the start screen, choose **Join a shared project** and paste the repo URL (or run `charter join <url>`). Only the vault is downloaded, not the code, and no git knowledge is needed.
+- **Sync**: the app commits and pushes edits within seconds and pulls every 7 s. The MCP server pulls before reading scope and pushes new change requests right away, and `charter wait` keeps pulling while it waits.
+- **Who did what**: change requests record `requested_by` (for example "Dana's assistant") and `decided_by`, taken from each person's git `user.name`. IDs get a short random suffix (`CR-004-k3f`) so two devices never create the same id.
+
+Approval permissions (for example, only the analyst can approve) are not enforced yet. Use your git host's branch protection if you need that.
+
 ## Development
 
 Requirements: Node 22+. The desktop shell also needs Rust (`rustup`) and the Tauri system dependencies.

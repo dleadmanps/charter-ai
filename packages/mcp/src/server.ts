@@ -5,6 +5,9 @@ import { z } from "zod";
 import {
   checkChange,
   conflictTable,
+  identity,
+  isShared,
+  syncVault,
   findVault,
   inScope,
   linkWork,
@@ -15,6 +18,18 @@ import {
 } from "@charter/core";
 
 const CLI_PATH = fileURLToPath(new URL("./cli.js", import.meta.url));
+
+/** Poll hook that pulls a shared vault at most every `everyMs`, so remote decisions arrive. */
+export function pullEvery(vaultDir: string, everyMs = 5000): (() => Promise<void>) | undefined {
+  if (!isShared(vaultDir)) return undefined;
+  let last = 0;
+  return async () => {
+    if (Date.now() - last < everyMs) return;
+    last = Date.now();
+    // Offline or a conflict should not abort the wait: keep reading the local copy.
+    await syncVault(vaultDir).catch(() => undefined);
+  };
+}
 
 /** Shell command that blocks until a change request is decided (for background tasks). */
 export function waitCommand(vaultDir: string, id: string): string {
@@ -59,6 +74,8 @@ export function createServer(vaultPath?: string): McpServer {
       );
     }
     try {
+      // Shared vault: pull first so the assistant sees teammates' latest scope (best effort).
+      if (isShared(dir)) await syncVault(dir).catch(() => undefined);
       return text(await fn(await loadVault(dir)));
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err));
@@ -136,7 +153,14 @@ export function createServer(vaultPath?: string): McpServer {
     },
     ({ title, rationale, affects, request, conflict }) =>
       withVault(async (vault) => {
-        const cr = await proposeChange(vault, { title, rationale, affects, requestedBy: "assistant" });
+        const cr = await proposeChange(vault, {
+          title,
+          rationale,
+          affects,
+          requestedBy: `${await identity(vault.dir)}'s assistant`,
+        });
+        // Publish right away so teammates (e.g. the analyst who approves) see it.
+        if (isShared(vault.dir)) await syncVault(vault.dir);
         const table = conflictTable([{ request: request ?? title, conflict: conflict ?? "Not covered by an approved requirement" }]);
         return {
           id: cr.id,
@@ -162,6 +186,7 @@ export function createServer(vaultPath?: string): McpServer {
       withVault(async (vault) => {
         const progressToken = extra._meta?.progressToken;
         return waitForDecision(vault.dir, id, {
+          beforePoll: pullEvery(vault.dir),
           timeoutMs: timeout_seconds * 1000,
           signal: extra.signal,
           // Progress notifications keep clients that reset their timeout on progress from giving up.
@@ -188,7 +213,12 @@ export function createServer(vaultPath?: string): McpServer {
         commit: z.string().optional().describe("Commit hash, if committed"),
       },
     },
-    (input) => withVault(async (vault) => linkWork(vault, input)),
+    (input) =>
+      withVault(async (vault) => {
+        const record = await linkWork(vault, input);
+        if (isShared(vault.dir)) await syncVault(vault.dir).catch(() => undefined);
+        return record;
+      }),
   );
 
   return server;
