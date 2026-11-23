@@ -455,3 +455,9 @@ select {
   padding-top: 6px;
   border-top: 1px solid var(--line);
 }
+
+/* Change request entries read in the accent red. */
+.item.kind-change .id,
+.item.kind-change .title {
+  color: var(--accent);
+}

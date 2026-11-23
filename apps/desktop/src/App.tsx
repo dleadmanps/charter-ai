@@ -489,7 +489,7 @@ function Section(props: {
         <button
           key={d.rel}
           type="button"
-          className={`item ${d.rel === props.selected ? "active" : ""}`}
+          className={`item kind-${d.kind} ${d.rel === props.selected ? "active" : ""}`}
           onClick={() => props.onSelect(d.rel)}
           onContextMenu={(e) => {
             if (!props.onMenu) return;
