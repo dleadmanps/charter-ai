@@ -306,3 +306,20 @@ test("work sessions report mid-task requirement changes until acknowledged", asy
   await endWork(dir, session.id);
   await assert.rejects(loadSession(dir, session.id), /No active work session/);
 });
+
+test("work sessions can watch a whole topic, including its sub-topics", async () => {
+  const dir = (await fixture()).dir;
+  await writeFile(join(dir, "topics", "TOP-002.md"), renderFrontmatter({ id: "TOP-002", title: "Editing", parent: "TOP-001" }, "Changing tasks."));
+  let vault = await loadVault(dir);
+  await assert.rejects(startWork(vault, [], "nothing"), /Give requirement ids, topics, or both/);
+  await assert.rejects(startWork(vault, [], "x", ["TOP-404"]), /Unknown topic/);
+  const session = await startWork(vault, [], "Working on tasks UI", ["TOP-001"]);
+  assert.deepEqual(session.topics.sort(), ["TOP-001", "TOP-002"]);
+  await writeFile(
+    join(dir, "requirements", "REQ-005.md"),
+    renderFrontmatter({ id: "REQ-005", title: "Rename tasks", status: "approved", topic: "TOP-002", approved_by: "Bea" }, "Users can rename a task."),
+  );
+  vault = await loadVault(dir);
+  const [change] = await sessionChanges(vault, session);
+  assert.equal(change.change, "Approved (same topic: Tasks › Editing)");
+});

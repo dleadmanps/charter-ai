@@ -77,6 +77,8 @@ only when an approved requirement explicitly states it. Anything else is a chang
 6. On "needs_info", the reviewer asked a question. Show the user only the question and ask them to answer it;
    never answer it yourself. Then call charter_answer_question with their answer plus a revised title and
    rationale that work the answer in, and wait again with the returned waitCommand.
+When the user says they are working on an area (for example "the UI"), call charter_start_work right away with the
+matching topics from charter_get_scope, before any specific task, and run its watchCommand in the background.
 Never edit .charter/ directly; the user approves scope in the Charter app.`;
 
 function text(value: unknown) {
@@ -353,17 +355,22 @@ export function createServer(vaultPath?: string): McpServer {
     {
       title: "Start work on approved requirements",
       description:
-        "Call before building in-scope work. Records a snapshot of the requirements involved so changes made " +
-        "mid-task (here or by a teammate) are reported. Run the returned watchCommand in the background.",
+        "Call before building in-scope work, or as soon as the user says they're working on an area (pass its topics). " +
+        "Records a snapshot so saved changes made meanwhile (here or by a teammate) are reported. Run the returned " +
+        "watchCommand in the background.",
       inputSchema: {
-        requirements: z.array(z.string()).min(1).describe("Approved requirement ids this task implements"),
-        summary: z.string().min(3).describe("What you are about to build"),
+        requirements: z.array(z.string()).optional().describe("Approved requirement ids this task implements"),
+        topics: z
+          .array(z.string())
+          .optional()
+          .describe("Topic or sub-topic ids to watch, when the user says they're working on an area (includes sub-topics)"),
+        summary: z.string().min(3).describe("What you are about to build, or the area being worked on"),
       },
     },
-    ({ requirements, summary }) =>
+    ({ requirements, topics, summary }) =>
       withVault(async (vault) => {
         if (activeSession) await endWork(vault.dir, activeSession);
-        const session = await startWork(vault, requirements, summary);
+        const session = await startWork(vault, requirements ?? [], summary, topics ?? []);
         activeSession = session.id;
         return {
           session: session.id,

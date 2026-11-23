@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ask, open } from "@tauri-apps/plugin-dialog";
+import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { Editor } from "./Editor";
 import {
   approveChange,
@@ -40,11 +40,9 @@ const TABS: { tab: Tab; label: string }[] = [
 function tabOf(kind: DocKind): Tab {
   return kind === "prd" || kind === "brd" ? kind : "requirement";
 }
-const SAVE_DELAY_MS = 400;
 /** How often a shared vault pulls teammates' changes. */
 const SYNC_INTERVAL_MS = 7000;
-/** Delay before pushing local edits, so a burst of typing becomes one commit. */
-const PUSH_DELAY_MS = 1500;
+
 
 function storage(action: (s: Storage) => string | null | void) {
   try {
@@ -67,7 +65,10 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   // Bumped when a doc changes on disk, to remount the editor with the new text.
   const [generation, setGeneration] = useState(0);
-  const pending = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // Documents with unsaved edits. Edits are only written, synced and seen by developers' agents on Save (REQ-022-kgr).
+  const [dirty, setDirty] = useState<Set<string>>(new Set());
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   const vaultRef = useRef(vault);
   vaultRef.current = vault;
   const selectedRef = useRef(selected);
@@ -80,12 +81,16 @@ export function App() {
   // Last entry opened in each list tab, so switching tabs returns to it.
   const lastInTab = useRef(new Map<Tab, string>());
   const syncing = useRef(false);
-  const needsReload = useRef(false);
-  const pushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const load = useCallback(async (path: string, quiet = false) => {
     try {
-      const v = await openVault(path);
+      const fresh = await openVault(path);
+      // Keep unsaved edits: they win over the copy on disk until saved or discarded.
+      const current = vaultRef.current;
+      const v =
+        current && current.project === fresh.project && dirtyRef.current.size
+          ? { ...fresh, docs: fresh.docs.map((d) => (dirtyRef.current.has(d.rel) ? (current.docs.find((c) => c.rel === d.rel) ?? d) : d)) }
+          : fresh;
       setVault(v);
       setMissing(null);
       setError(null);
@@ -109,16 +114,11 @@ export function App() {
   const reload = useCallback(async () => {
     const current = vaultRef.current;
     if (!current) return;
-    if (pending.current.size > 0) {
-      needsReload.current = true;
-      return;
-    }
-    needsReload.current = false;
     const fingerprint = (d?: Doc) => (d ? d.body + JSON.stringify(d.data) : "");
     const before = fingerprint(current.docs.find((d) => d.rel === selectedRef.current));
     const next = await load(current.project, true);
-    // Only remount the editor when the open document itself changed on disk.
-    if (next && fingerprint(next.docs.find((d) => d.rel === selectedRef.current)) !== before) {
+    // Only remount the editor when the open document itself changed on disk (and has no unsaved edits).
+    if (next && !dirtyRef.current.has(selectedRef.current ?? "") && fingerprint(next.docs.find((d) => d.rel === selectedRef.current)) !== before) {
       setGeneration((g) => g + 1);
     }
   }, [load]);
@@ -137,11 +137,6 @@ export function App() {
       syncing.current = false;
     }
   }, [reload]);
-
-  function pushSoon() {
-    clearTimeout(pushTimer.current);
-    pushTimer.current = setTimeout(() => void syncNow(), PUSH_DELAY_MS);
-  }
 
   useEffect(() => {
     if (!vault?.shared) return;
@@ -187,46 +182,103 @@ export function App() {
   }, [reload]);
 
   async function pickFolder() {
-    await flush();
+    if (!(await confirmLeave())) return;
     const path = await open({ directory: true, title: "Open project folder" });
     if (typeof path === "string") await load(path);
   }
 
-  function update(rel: string, patch: { data?: Meta; body?: string }) {
-    setVault((v) => {
-      if (!v) return v;
-      const docs = v.docs.map((d) =>
-        d.rel === rel ? { ...d, data: patch.data ? { ...d.data, ...patch.data } : d.data, body: patch.body ?? d.body } : d,
-      );
-      const next = { ...v, docs };
-      clearTimeout(pending.current.get(rel));
-      pending.current.set(
-        rel,
-        setTimeout(() => {
-          pending.current.delete(rel);
-          const doc = docs.find((d) => d.rel === rel);
-          if (!doc) return;
-          saveDoc(next, doc)
-            .then(() => {
-              pushSoon();
-              if (needsReload.current && pending.current.size === 0) void reload();
-            })
-            .catch((e) => setError(`Save failed: ${e}`));
-        }, SAVE_DELAY_MS),
-      );
-      return next;
-    });
+  /**
+   * Apply an edit. Change requests (topic picker) and explicit actions save at once;
+   * everything else stays unsaved until Save (REQ-022-kgr).
+   */
+  function update(rel: string, patch: { data?: Meta; body?: string }, saveNow = false) {
+    const v = vaultRef.current;
+    if (!v) return;
+    const docs = v.docs.map((d) =>
+      d.rel === rel ? { ...d, data: patch.data ? { ...d.data, ...patch.data } : d.data, body: patch.body ?? d.body } : d,
+    );
+    const next = { ...v, docs };
+    vaultRef.current = next;
+    setVault(next);
+    const doc = docs.find((d) => d.rel === rel);
+    if (doc && (saveNow || doc.kind === "change")) {
+      void writeDoc(next, doc);
+    } else {
+      setDirty((c) => new Set(c).add(rel));
+    }
   }
 
-  /** Write any edits still waiting on the save debounce. */
-  async function flush() {
-    const v = vaultRef.current;
-    const rels = [...pending.current.keys()];
-    for (const rel of rels) clearTimeout(pending.current.get(rel));
-    pending.current.clear();
-    if (!v) return;
-    await Promise.all(rels.map((rel) => v.docs.find((d) => d.rel === rel)).flatMap((d) => (d ? [saveDoc(v, d)] : [])));
+  async function writeDoc(v: Vault, doc: Doc) {
+    try {
+      await saveDoc(v, doc);
+      setDirty((c) => {
+        const n = new Set(c);
+        n.delete(doc.rel);
+        return n;
+      });
+      dirtyRef.current = new Set([...dirtyRef.current].filter((r) => r !== doc.rel));
+      // Saving is what developers' agents see: push straight away in a shared vault.
+      void syncNow();
+    } catch (e) {
+      setError(`Save failed: ${e}`);
+    }
   }
+
+  async function save(rel: string | null = selectedRef.current) {
+    const v = vaultRef.current;
+    const doc = v?.docs.find((d) => d.rel === rel);
+    if (v && doc && dirtyRef.current.has(doc.rel)) await writeDoc(v, doc);
+  }
+
+  async function discard(rel: string) {
+    dirtyRef.current = new Set([...dirtyRef.current].filter((r) => r !== rel));
+    setDirty((c) => {
+      const n = new Set(c);
+      n.delete(rel);
+      return n;
+    });
+    if (vaultRef.current) await load(vaultRef.current.project, true);
+    setGeneration((g) => g + 1);
+  }
+
+  /** Before leaving a document with unsaved edits: Save, Discard or Cancel. Returns false on Cancel. */
+  async function confirmLeave(): Promise<boolean> {
+    const rel = selectedRef.current;
+    if (!rel || !dirtyRef.current.has(rel)) return true;
+    const doc = vaultRef.current?.docs.find((d) => d.rel === rel);
+    const answer = await message(`${doc ? `${doc.data.id ?? ""} "${label(doc)}"`.trim() : "This document"} has unsaved changes.`, {
+      title: "Unsaved changes",
+      kind: "warning",
+      buttons: { yes: "Save", no: "Discard", cancel: "Cancel" },
+    });
+    if (answer === "Yes" || answer === "Save") {
+      await save(rel);
+      return true;
+    }
+    if (answer === "No" || answer === "Discard") {
+      await discard(rel);
+      return true;
+    }
+    return false;
+  }
+
+  /** Open a document, asking first if the current one has unsaved edits. */
+  async function go(rel: string | null) {
+    if (rel === selectedRef.current) return;
+    if (await confirmLeave()) setSelected(rel);
+  }
+
+  // Ctrl+S / Cmd+S saves the open document.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void save();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   async function removeEntry(doc: Doc) {
     const v = vaultRef.current;
@@ -257,7 +309,7 @@ export function App() {
   async function run(action: () => Promise<string | void>) {
     if (!vault) return;
     try {
-      await flush();
+      if (!(await confirmLeave())) return;
       const select = await action();
       await load(vault.project);
       if (select) setSelected(select);
@@ -312,7 +364,8 @@ export function App() {
   const proposed = waiting.length;
   const isList = tab === "requirement";
 
-  function openTab(next: Tab) {
+  async function openTab(next: Tab) {
+    if (!(await confirmLeave())) return;
     setTab(next);
     const docs = vault!.docs.filter((d) => tabOf(d.kind) === next && d.kind !== "topic");
     const last = lastInTab.current.get(next);
@@ -333,7 +386,7 @@ export function App() {
               role="tab"
               aria-selected={tab === t.tab}
               className={`tab ${tab === t.tab ? "active" : ""}`}
-              onClick={() => openTab(t.tab)}
+              onClick={() => void openTab(t.tab)}
             >
               {t.label}
               {t.tab === "requirement" && proposed > 0 && <span className="count">{proposed}</span>}
@@ -381,14 +434,14 @@ export function App() {
                 key={vault.project}
                 vault={vault}
                 selected={selected}
-                onSelect={setSelected}
+                onSelect={(rel) => void go(rel)}
                 onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
                 onAdd={() => run(async () => (await createItem(vault, "requirement")).rel)}
                 onAddExclusion={() => run(async () => (await createItem(vault, "exclusion")).rel)}
                 renaming={renaming}
                 onRename={(rel, title) => {
                   setRenaming(null);
-                  if (title.trim()) update(rel, { data: { title: title.trim() } });
+                  if (title.trim()) update(rel, { data: { title: title.trim() } }, true);
                 }}
               />
             )}
@@ -407,7 +460,7 @@ export function App() {
             </div>
           )}
           {proposed > 0 && doc?.kind !== "change" && (
-            <button type="button" className="banner attention" onClick={() => setSelected(waiting[0].rel)}>
+            <button type="button" className="banner attention" onClick={() => void go(waiting[0].rel)}>
               {proposed === 1 ? "1 change request needs" : `${proposed} change requests need`} your approval:{" "}
               <strong>{label(waiting[0])}</strong>
             </button>
@@ -429,7 +482,6 @@ export function App() {
                 }}
                 onCreateTopic={async (title) => {
                   try {
-                    await flush();
                     const topic = await createTopic(vault, title);
                     update(doc.rel, { data: { topic: topic.data.id } });
                   } catch (err) {
@@ -440,7 +492,9 @@ export function App() {
                 onApprove={() => run(async () => (await approveChange(vault, doc)).rel)}
                 onReject={() => run(() => rejectChange(vault, doc))}
                 onAsk={(question) => run(() => askQuestion(vault, doc, question))}
-                onJump={(id) => setSelected(vault.docs.find((d) => d.data.id === id)?.rel ?? selected)}
+                onJump={(id) => void go(vault.docs.find((d) => d.data.id === id)?.rel ?? selected)}
+                dirty={dirty.has(doc.rel)}
+                onSave={() => void save(doc.rel)}
               />
               <Editor key={`${doc.rel}:${generation}`} value={doc.body} onChange={(body) => update(doc.rel, { body })} />
             </>
@@ -511,12 +565,19 @@ function Header(props: {
   onReject: () => void;
   onAsk: (question: string) => void;
   onJump: (id: string) => void;
+  dirty: boolean;
+  onSave: () => void;
 }) {
   const { doc } = props;
   const [asking, setAsking] = useState(false);
   const [question, setQuestion] = useState("");
   if (doc.kind === "prd" || doc.kind === "brd") {
-    return <h1 className="doc-title">{doc.kind === "prd" ? "Product requirements" : "Business requirements"}</h1>;
+    return (
+      <div className="row doc-title-row">
+        <h1 className="doc-title">{doc.kind === "prd" ? "Product requirements" : "Business requirements"}</h1>
+        <SaveBar dirty={props.dirty} onSave={props.onSave} />
+      </div>
+    );
   }
   return (
     <div className={`doc-header kind-${doc.kind}`}>
@@ -528,6 +589,7 @@ function Header(props: {
           readOnly={doc.kind === "change"}
           onChange={(e) => props.onChange({ title: e.target.value })}
         />
+        {doc.kind !== "change" && <SaveBar dirty={props.dirty} onSave={props.onSave} />}
       </div>
       {doc.kind === "requirement" && (
         <div className="row meta">
@@ -666,6 +728,18 @@ function Header(props: {
         </ol>
       )}
     </div>
+  );
+}
+
+/** Save state and button for an open document (REQ-022-kgr). */
+function SaveBar(props: { dirty: boolean; onSave: () => void }) {
+  return (
+    <span className="savebar">
+      <span className={props.dirty ? "unsaved small" : "muted small"}>{props.dirty ? "Unsaved changes" : "Saved"}</span>
+      <button type="button" className="primary" disabled={!props.dirty} onClick={props.onSave} title="Save (Ctrl+S)">
+        Save
+      </button>
+    </span>
   );
 }
 

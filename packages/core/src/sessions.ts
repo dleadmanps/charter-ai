@@ -84,19 +84,33 @@ export async function loadSession(vaultDir: string, id: string): Promise<WorkSes
   return JSON.parse(await readFile(path, "utf8")) as WorkSession;
 }
 
-/** Start a work session for a task implementing the given approved requirements. */
-export async function startWork(vault: Vault, requirementIds: string[], summary: string): Promise<WorkSession> {
+/**
+ * Start a work session for a task implementing the given approved requirements,
+ * and/or for whole topics the developer is working in (REQ-022-kgr). A topic
+ * includes its sub-topics.
+ */
+export async function startWork(
+  vault: Vault,
+  requirementIds: string[],
+  summary: string,
+  watchTopics: string[] = [],
+): Promise<WorkSession> {
+  if (!requirementIds.length && !watchTopics.length) throw new Error("Give requirement ids, topics, or both.");
   const approved = new Set(inScope(vault).map((r) => r.data.id));
   const notApproved = requirementIds.filter((id) => !approved.has(id));
   if (notApproved.length) {
     throw new Error(`Not approved requirement(s): ${notApproved.join(", ")}. Work must implement approved requirements.`);
   }
+  const unknownTopics = watchTopics.filter((id) => !vault.topics.some((t) => t.data.id === id));
+  if (unknownTopics.length) throw new Error(`Unknown topic(s): ${unknownTopics.join(", ")}.`);
   const topics = [
-    ...new Set(
-      vault.requirements
+    ...new Set([
+      ...vault.requirements
         .filter((r) => requirementIds.includes(r.data.id) && typeof r.data.topic === "string")
         .map((r) => r.data.topic as string),
-    ),
+      ...watchTopics,
+      ...vault.topics.filter((t) => typeof t.data.parent === "string" && watchTopics.includes(t.data.parent)).map((t) => t.data.id),
+    ]),
   ];
   const session: WorkSession = {
     id: `WS-${new Date().toISOString().slice(0, 10)}-${randomBytes(3).toString("hex")}`,

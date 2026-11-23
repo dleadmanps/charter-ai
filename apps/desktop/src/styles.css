@@ -539,3 +539,23 @@ select {
 .topic.depth-1 {
   margin-left: 14px;
 }
+
+/* Save button (REQ-022-kgr) */
+.savebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.unsaved {
+  color: var(--warn);
+}
+
+.doc-title-row {
+  margin-bottom: 12px;
+}
+
+.doc-title-row .doc-title {
+  margin: 0;
+}

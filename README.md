@@ -75,7 +75,7 @@ Before building, the agent calls `charter_start_work` with the requirements the 
 |---|---|---|
 | REQ-021-abc Gift card payments | Approved (same topic: Checkout) | Bea |
 
-The answer is recorded with `charter_acknowledge_changes`. Sessions are local to the machine (`.charter/.sessions/`, git-ignored). This is a soft stop: file edits aren't blocked.
+The answer is recorded with `charter_acknowledge_changes`. When a developer says they're working on an area (for example "the UI"), the agent starts a session on those topics right away (`charter_start_work` with `topics`, sub-topics included). In the app, edits stay unsaved until you click **Save** (or press Ctrl+S). Saving is what developers' agents see, so half-typed edits never trigger an alert, and in a shared vault it pushes straight away. Leaving a document with unsaved changes asks whether to save, discard or cancel. Sessions are local to the machine (`.charter/.sessions/`, git-ignored). This is a soft stop: file edits aren't blocked.
 
 ### Clarifying questions
 
