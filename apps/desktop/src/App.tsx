@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import appIcon from "../src-tauri/icons/128x128.png";
+import { Home, rememberProject } from "./Home";
 import {
   BugHeader,
   BugList,
@@ -150,6 +151,7 @@ export function App() {
       setError(null);
       setSelected((s) => (s && (s === INTAKE_SETTINGS || v.docs.some((d) => d.rel === s)) ? s : (v.docs[0]?.rel ?? null)));
       storage((s) => s.setItem(LAST_PROJECT, v.project));
+      rememberProject(v.project);
       return v;
     } catch (err) {
       if (quiet || seq !== explicitLoads.current) return null;
@@ -161,10 +163,7 @@ export function App() {
     }
   }, []);
 
-  useEffect(() => {
-    const last = storage((s) => s.getItem(LAST_PROJECT));
-    if (last) void load(last, true);
-  }, [load]);
+  // The app opens on the home screen, not the last project (REQ-031-ejf).
 
   // Pick up change requests the AI assistant (or a teammate) wrote meanwhile.
   const reload = useCallback(async () => {
@@ -237,9 +236,9 @@ export function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [reload]);
 
-  async function pickFolder() {
+  async function pickFolder(title = "Open project folder") {
     if (!(await confirmLeave())) return;
-    const path = await open({ directory: true, title: "Open project folder" });
+    const path = await open({ directory: true, title });
     if (typeof path === "string") await load(path);
   }
 
@@ -477,34 +476,40 @@ export function App() {
     );
   }
 
+  if (!vault && !missing) {
+    return (
+      <Home
+        onNew={() => void pickFolder("New project: choose a folder for it")}
+        onOpen={() => void pickFolder()}
+        onOpenProject={(project) => void load(project)}
+        error={error}
+        join={
+          <JoinVault
+            onJoin={async (url, parent) => {
+              try {
+                const name = url.replace(/\/+$/, "").split("/").pop()?.replace(/\.git$/, "") || "project";
+                await load(await joinVault(url, `${parent.replace(/\/+$/, "")}/${name}`));
+              } catch (err) {
+                setError(String(err));
+              }
+            }}
+          />
+        }
+      />
+    );
+  }
+
   if (!vault) {
+    // A folder without a vault was chosen from the home screen: set it up.
+    const folder = missing ?? "";
     return (
       <div className="welcome">
         <h1>Charter</h1>
-        <p className="muted">Keep what you build inside what you agreed to build.</p>
-        {missing ? (
-          <CreateVault
-            project={missing}
-            onCreate={(name) => createProject(missing, name)}
-            onCancel={() => setMissing(null)}
-          />
-        ) : (
-          <>
-            <button className="primary" type="button" onClick={pickFolder}>
-              Open project folder
-            </button>
-            <JoinVault
-              onJoin={async (url, parent) => {
-                try {
-                  const name = url.replace(/\/+$/, "").split("/").pop()?.replace(/\.git$/, "") || "project";
-                  await load(await joinVault(url, `${parent.replace(/\/+$/, "")}/${name}`));
-                } catch (err) {
-                  setError(String(err));
-                }
-              }}
-            />
-          </>
-        )}
+        <CreateVault
+          project={folder}
+          onCreate={(name) => createProject(folder, name)}
+          onCancel={() => setMissing(null)}
+        />
         {error && <p className="error">{error}</p>}
       </div>
     );
@@ -564,7 +569,7 @@ export function App() {
                 : `${vault.identity}${sync.at ? ` · synced ${sync.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
               : "Local only"}
           </span>
-          <button type="button" onClick={pickFolder}>
+          <button type="button" onClick={() => void pickFolder()}>
             Open…
           </button>
           <button type="button" onClick={() => void (vault.shared ? syncNow() : reload())}>
