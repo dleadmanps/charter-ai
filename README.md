@@ -71,9 +71,11 @@ Requirements are grouped under parent topics (`topics/TOP-xxx.md`). When the AI 
 
 Before building, the agent calls `charter_start_work` with the requirements the task implements, and runs the returned `charter watch` command in the background. The watcher wakes the agent if, during the task, someone approves, edits or removes a requirement in the same topic or sub-topic, changes one of the task's own requirements, or adds an exclusion. That includes teammates, through sync. Every Charter reply during the session also carries pending changes as a backstop. The agent then pauses, shows the developer only this table, and asks whether to continue or change direction:
 
-| Requirement | Change | By |
+| Requirement | What changed | By |
 |---|---|---|
 | REQ-021-abc Gift card payments | Approved (same topic: Checkout) | Bea |
+| REQ-006 Color scheme | Text: "blue and cream" → "green and cream" | Bea |
+| REQ-004 Desktop vault editor | Title: "Vault editor" → "Desktop vault editor"; Status: draft → approved | Bea |
 
 The answer is recorded with `charter_acknowledge_changes`. When a developer says they're working on an area (for example "the UI"), the agent starts a session on those topics right away (`charter_start_work` with `topics`, sub-topics included). In the app, edits stay unsaved until you click **Save** (or press Ctrl+S). Saving is what developers' agents see, so half-typed edits never trigger an alert, and in a shared vault it pushes straight away. Leaving a document with unsaved changes asks whether to save, discard or cancel. Sessions are local to the machine (`.charter/.sessions/`, git-ignored). This is a soft stop: file edits aren't blocked.
 

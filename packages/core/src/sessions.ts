@@ -18,9 +18,17 @@ const run = promisify(execFile);
  */
 const SESSIONS_DIR = ".sessions";
 
+/** What the session remembers of a requirement, so changes can be described (REQ-023-02n). */
+interface RequirementState {
+  title: string;
+  status: string;
+  topic?: string;
+  text: string;
+}
+
 interface Snapshot {
-  /** Fingerprint per requirement id, for the task's requirements and those in the same topics. */
-  requirements: Record<string, string>;
+  /** State per requirement id, for the task's requirements and those in the same topics. (Older sessions stored a fingerprint string.) */
+  requirements: Record<string, RequirementState | string>;
   exclusions: string[];
 }
 
@@ -47,6 +55,48 @@ function fingerprint(doc: VaultDoc<RequirementMeta>): string {
   return createHash("sha1").update(JSON.stringify([status, title, doc.body.trim()])).digest("hex").slice(0, 12);
 }
 
+function stateOf(doc: VaultDoc<RequirementMeta>): RequirementState {
+  return {
+    title: String(doc.data.title ?? ""),
+    status: String(doc.data.status ?? ""),
+    ...(typeof doc.data.topic === "string" ? { topic: doc.data.topic } : {}),
+    text: doc.body.trim(),
+  };
+}
+
+const MAX_WORDS = 12;
+const CONTEXT_AFTER = 2;
+
+/** The words that differ between two texts, with a little context: `"blue and cream" → "green and cream"`. */
+export function textChange(before: string, after: string): string {
+  const a = before.split(/\s+/).filter(Boolean);
+  const b = after.split(/\s+/).filter(Boolean);
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const side = (words: string[], end: number) => {
+    const shown = words.slice(start, Math.min(words.length, end + CONTEXT_AFTER));
+    const cut = shown.length > MAX_WORDS;
+    const text = (cut ? shown.slice(0, MAX_WORDS) : shown).join(" ");
+    return `"${text}${cut ? " …" : ""}"`;
+  };
+  return `${side(a, endA)} → ${side(b, endB)}`;
+}
+
+/** What changed in a requirement, parts joined with "; ". */
+function describe(before: RequirementState, now: RequirementState): string[] {
+  const parts: string[] = [];
+  if (before.title !== now.title) parts.push(`Title: "${before.title}" → "${now.title}"`);
+  if (before.status !== now.status) parts.push(`Status: ${before.status} → ${now.status}`);
+  if (before.text !== now.text) parts.push(`Text: ${textChange(before.text, now.text)}`);
+  return parts;
+}
+
 /** Requirements the session watches: its own, plus every requirement in the same topics. */
 function watched(vault: Vault, requirementIds: string[], topics: string[]): VaultDoc<RequirementMeta>[] {
   return vault.requirements.filter(
@@ -56,7 +106,7 @@ function watched(vault: Vault, requirementIds: string[], topics: string[]): Vaul
 
 function takeSnapshot(vault: Vault, requirementIds: string[], topics: string[]): Snapshot {
   return {
-    requirements: Object.fromEntries(watched(vault, requirementIds, topics).map((r) => [r.data.id, fingerprint(r)])),
+    requirements: Object.fromEntries(watched(vault, requirementIds, topics).map((r) => [r.data.id, stateOf(r)])),
     exclusions: vault.exclusions.map((e) => e.data.id),
   };
 }
@@ -162,9 +212,17 @@ export async function sessionChanges(vault: Vault, session: WorkSession): Promis
       if (live) changes.push({ requirement: name(r), change: `Approved (${where(r)})`, by: await author(r, true) });
       continue;
     }
-    if (was !== fingerprint(r)) {
-      changes.push({ requirement: name(r), change: `Edited or re-statused, now ${r.data.status} (${where(r)})`, by: await author(r, false) });
+    if (typeof was === "string") {
+      // Session from before REQ-023-02n: only a fingerprint to compare with.
+      if (was !== fingerprint(r)) {
+        changes.push({ requirement: name(r), change: `Edited or re-statused, now ${r.data.status} (${where(r)})`, by: await author(r, false) });
+      }
+      continue;
     }
+    const now = stateOf(r);
+    const parts = describe(was, now);
+    if (was.topic !== now.topic) parts.push("Moved to another topic");
+    if (parts.length) changes.push({ requirement: name(r), change: parts.join("; "), by: await author(r, false) });
   }
   for (const id of Object.keys(before)) {
     if (!byId.has(id)) {
@@ -189,7 +247,7 @@ export async function sessionChanges(vault: Vault, session: WorkSession): Promis
 export function changeTable(changes: RequirementChange[]): string {
   const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();
   return [
-    "| Requirement | Change | By |",
+    "| Requirement | What changed | By |",
     "|---|---|---|",
     ...changes.map((c) => `| ${cell(c.requirement)} | ${cell(c.change)} | ${cell(c.by)} |`),
   ].join("\n");

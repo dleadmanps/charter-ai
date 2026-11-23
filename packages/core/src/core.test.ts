@@ -15,6 +15,7 @@ import {
   loadSession,
   sessionChanges,
   startWork,
+  textChange,
   isShared,
   joinVault,
   linkWork,
@@ -295,10 +296,10 @@ test("work sessions report mid-task requirement changes until acknowledged", asy
   const rows = Object.fromEntries(changes.map((c) => [c.requirement, c]));
   assert.equal(rows["REQ-003 Undo completion"].change, "Approved (same topic: Tasks)");
   assert.equal(rows["REQ-003 Undo completion"].by, "Bea");
-  assert.match(rows["REQ-001 Create and complete tasks"].change, /Edited or re-statused, now approved \(a requirement this task implements\)/);
+  assert.equal(rows["REQ-001 Create and complete tasks"].change, 'Text: "with a title and mark it complete." → "and mark it complete with a checkbox."');
   assert.equal(rows["OOS-002 No reminders"].change, "New exclusion");
   assert.equal(rows["REQ-004 Draft idea"], undefined, "new drafts are not reported");
-  assert.match(changeTable(changes), /^\| Requirement \| Change \| By \|\n\|---\|---\|---\|\n/);
+  assert.match(changeTable(changes), /^\| Requirement \| What changed \| By \|\n\|---\|---\|---\|\n/);
 
   const acked = await acknowledgeChanges(vault, session, "continue");
   assert.deepEqual(await sessionChanges(vault, acked), []);
@@ -322,4 +323,26 @@ test("work sessions can watch a whole topic, including its sub-topics", async ()
   vault = await loadVault(dir);
   const [change] = await sessionChanges(vault, session);
   assert.equal(change.change, "Approved (same topic: Tasks › Editing)");
+});
+
+test("change alerts say exactly what changed", () => {
+  assert.equal(
+    textChange(
+      "Restyle the desktop app with a blue and cream palette in place of the current grey.",
+      "Restyle the desktop app with a green and cream palette in place of the current grey.",
+    ),
+    '"blue and cream" → "green and cream"',
+  );
+  const long = Array.from({ length: 30 }, (_, i) => `w${i}`).join(" ");
+  assert.equal(textChange("start", `start ${long}`), `"" → "${long.split(" ").slice(0, 12).join(" ")} …"`);
+});
+
+test("several changes to one requirement share a row", async () => {
+  const dir = (await fixture()).dir;
+  const file = join(dir, "requirements", "REQ-009.md");
+  await writeFile(file, renderFrontmatter({ id: "REQ-009", title: "Vault editor", status: "draft", topic: "TOP-001" }, "Edit the vault."));
+  const session = await startWork(await loadVault(dir), [], "tasks", ["TOP-001"]);
+  await writeFile(file, renderFrontmatter({ id: "REQ-009", title: "Desktop vault editor", status: "approved", topic: "TOP-001" }, "Edit the vault."));
+  const [change] = await sessionChanges(await loadVault(dir), session);
+  assert.equal(change.change, 'Title: "Vault editor" → "Desktop vault editor"; Status: draft → approved');
 });
