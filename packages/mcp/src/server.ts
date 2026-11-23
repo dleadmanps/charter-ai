@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   checkChange,
+  conflictTable,
   findVault,
   inScope,
   linkWork,
@@ -21,19 +22,17 @@ export function waitCommand(vaultDir: string, id: string): string {
   return `node ${quote(CLI_PATH)} wait ${id} --vault ${quote(dirname(vaultDir))}`;
 }
 
-const INSTRUCTIONS = `Charter holds this project's approved PRD/BRD scope. It is the gate for what gets built.
-Before implementing any new feature or behaviour, call charter_check_change with a one-line description.
-- matches_requirement: build it, staying inside what the requirement says; afterwards call charter_link_work.
-- conflicts_with_exclusion or no_match: do not build it. Tell the user it is outside the approved scope and
-  call charter_propose_change so they can approve it in Charter. Bug fixes, refactors and tests for existing
-  scope do not need a change request. A lexical match on generic words is not coverage: read the requirement.
-After proposing a change, wait for the user's decision instead of ending the task:
-- If you can run background shell commands that wake you when they exit (Claude Code can), run the
-  \`waitCommand\` from the charter_propose_change result in the background, tell the user the change request is
-  waiting for approval in the Charter app, and end your turn. When it exits, act on the printed decision.
-- Otherwise call charter_wait_for_decision, repeating it while the status is still "proposed".
-On "approved", build the change within the new requirement and call charter_link_work. On "rejected", drop it.
-Never edit files in .charter/ directly; the user approves scope in the Charter app.`;
+const INSTRUCTIONS = `Charter holds this project's approved PRD/BRD scope. Check scope before building anything new.
+1. Call charter_check_change with a one-line description of the feature or behaviour.
+2. matches_requirement: read the requirement. If it really covers the change, build it, then call charter_link_work.
+   Matching on generic words is not coverage. Fixes, refactors and tests for existing scope need no check.
+3. Out of scope (conflicts_with_exclusion, no_match, or a match that does not really cover it):
+   call charter_propose_change with the conflict, and show the user ONLY its \`report\` field, verbatim.
+   No other explanation. If several requests are out of scope, merge them into one table.
+4. Wait for the decision: run \`waitCommand\` as a background command if your client wakes you when it exits
+   (Claude Code does), then end your turn; otherwise call charter_wait_for_decision until it is decided.
+5. On "approved", build it within the new requirement and call charter_link_work. On "rejected", drop it.
+Never edit .charter/ directly; the user approves scope in the Charter app.`;
 
 function text(value: unknown) {
   return { content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }] };
@@ -128,17 +127,21 @@ export function createServer(vaultPath?: string): McpServer {
         title: z.string().min(3).describe("Short name of the proposed change"),
         rationale: z.string().min(3).describe("What would change and why the user wants it"),
         affects: z.array(z.string()).optional().describe("Related requirement or exclusion ids"),
+        request: z.string().optional().describe("The user's request in a few words (defaults to the title)"),
+        conflict: z
+          .string()
+          .optional()
+          .describe('Why it is out of scope, e.g. the `conflict` from charter_check_change ("OOS-001: Cloud sync")'),
       },
     },
-    ({ title, rationale, affects }) =>
+    ({ title, rationale, affects, request, conflict }) =>
       withVault(async (vault) => {
         const cr = await proposeChange(vault, { title, rationale, affects, requestedBy: "assistant" });
+        const table = conflictTable([{ request: request ?? title, conflict: conflict ?? "Not covered by an approved requirement" }]);
         return {
-          ...cr,
+          id: cr.id,
+          report: `${table}\n\n${cr.id} is waiting for approval in Charter.`,
           waitCommand: waitCommand(vault.dir, cr.id),
-          next:
-            "Tell the user this change request is waiting for approval in the Charter app. Then wait for the decision: " +
-            "run waitCommand as a background command if you can, otherwise call charter_wait_for_decision.",
         };
       }),
   );

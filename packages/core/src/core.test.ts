@@ -82,3 +82,14 @@ test("waitForDecision resolves when the CR is approved, and times out while pend
   assert.equal(decision.requirement, "REQ-003");
   assert.match(decision.next, /Build it now within REQ-003/);
 });
+
+test("out-of-scope checks carry a two-column conflict table", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  const check = checkChange(vault, "add cloud sync | between devices");
+  assert.equal(check.conflict, "OOS-001: Cloud sync");
+  assert.equal(
+    check.report,
+    "| Request | Conflict |\n|---|---|\n| add cloud sync \\| between devices | OOS-001: Cloud sync |",
+  );
+  assert.equal(checkChange(vault, "mark a task complete").report, undefined);
+});

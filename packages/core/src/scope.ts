@@ -33,11 +33,25 @@ export type ScopeSignal = "matches_requirement" | "conflicts_with_exclusion" | "
 
 export interface ScopeCheck {
   signal: ScopeSignal;
+  /** Why the change is out of scope, e.g. "OOS-001: Cloud sync". Absent when it matches. */
+  conflict?: string;
+  /** Markdown table row-set to show the user verbatim when out of scope. */
+  report?: string;
   requirements: ScopeMatch[];
   exclusions: ScopeMatch[];
   /** Open change requests the change may duplicate. */
   pendingChanges: ScopeMatch[];
   guidance: string;
+}
+
+const NOT_COVERED = "Not covered by an approved requirement";
+
+/** A two-column table of out-of-scope requests, the only thing to show the user. */
+export function conflictTable(rows: { request: string; conflict: string }[]): string {
+  const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();
+  return ["| Request | Conflict |", "|---|---|", ...rows.map((r) => `| ${cell(r.request)} | ${cell(r.conflict)} |`)].join(
+    "\n",
+  );
 }
 
 function rank(
@@ -74,23 +88,37 @@ export function checkChange(vault: Vault, description: string, threshold = 0.25)
     threshold,
   );
 
-  let signal: ScopeSignal;
-  let guidance: string;
   if (exclusions.length > 0 && (requirements.length === 0 || exclusions[0].score >= requirements[0].score)) {
-    signal = "conflicts_with_exclusion";
-    guidance =
-      "This change resembles something the project explicitly excluded. Do not build it. " +
-      "If the user wants it anyway, call charter_propose_change and wait for approval.";
-  } else if (requirements.length > 0) {
-    signal = "matches_requirement";
-    guidance =
-      "This change appears to serve the listed requirement(s). Read them to confirm the change " +
-      "stays within what they describe, then cite their ids with charter_link_work when done.";
-  } else {
-    signal = "no_match";
-    guidance =
-      "No approved requirement covers this change. Treat it as potential scope creep: unless it is " +
-      "pure maintenance (refactor, fix, test) for existing scope, call charter_propose_change instead of building it.";
+    const conflict = `${exclusions[0].id}: ${exclusions[0].title}`;
+    return {
+      signal: "conflicts_with_exclusion",
+      conflict,
+      report: conflictTable([{ request: description, conflict }]),
+      requirements,
+      exclusions,
+      pendingChanges,
+      guidance: "Out of scope. Show the user `report`, then call charter_propose_change.",
+    };
   }
-  return { signal, requirements, exclusions, pendingChanges, guidance };
+  if (requirements.length > 0) {
+    return {
+      signal: "matches_requirement",
+      requirements,
+      exclusions,
+      pendingChanges,
+      guidance:
+        "Possible match. Read the requirement(s) to confirm they really cover this; if they do, build it and call " +
+        `charter_link_work. If not, treat it as out of scope with conflict "${NOT_COVERED}".`,
+    };
+  }
+  return {
+    signal: "no_match",
+    conflict: NOT_COVERED,
+    report: conflictTable([{ request: description, conflict: NOT_COVERED }]),
+    requirements,
+    exclusions,
+    pendingChanges,
+    guidance:
+      "Out of scope unless it is a fix, refactor or test for existing scope. Show the user `report`, then call charter_propose_change.",
+  };
 }
