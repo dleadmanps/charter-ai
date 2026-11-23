@@ -533,12 +533,21 @@ function Header(props: {
           {doc.data.status !== "approved" && doc.data.status !== "done" && (
             <span className="muted small">Not in scope until approved.</span>
           )}
-          {typeof doc.data.source === "string" && (
-            <button type="button" className="link" onClick={() => props.onJump(doc.data.source as string)}>
-              from {doc.data.source}
-            </button>
-          )}
         </div>
+      )}
+      {doc.kind === "requirement" && typeof doc.data.source === "string" && (
+        <p className="audit muted small">
+          {doc.data.requested_by ? `Requested by ${String(doc.data.requested_by)}` : "Requested"}
+          {doc.data.requested_at ? ` on ${String(doc.data.requested_at).slice(0, 10)}` : ""}
+          {doc.data.approved_by || doc.data.approved_at ? " · approved" : ""}
+          {doc.data.approved_by ? ` by ${String(doc.data.approved_by)}` : ""}
+          {doc.data.approved_at ? ` on ${String(doc.data.approved_at).slice(0, 10)}` : ""}
+          {" · "}
+          <button type="button" className="link" onClick={() => props.onJump(doc.data.source as string)}>
+            from {doc.data.source}
+          </button>
+          {Number(doc.data.revision) > 1 ? ` · revision ${doc.data.revision}` : ""}
+        </p>
       )}
       {doc.kind === "change" && (
         <div className="row meta">
@@ -605,7 +614,7 @@ function Header(props: {
           </div>
         </div>
       )}
-      {doc.kind === "change" && questionsOf(doc).length > 0 && (
+      {(doc.kind === "change" || doc.kind === "requirement") && questionsOf(doc).length > 0 && (
         <ol className="thread">
           {questionsOf(doc).map((q) => (
             <li key={q.asked_at}>
@@ -806,8 +815,9 @@ function RequirementList(props: {
 
   const isOpen = (d: Doc) => d.data.status === "proposed" || d.data.status === "needs_info";
   // Open change requests first, decided ones after; newest id first within each.
+  // Approved requests leave the list; their audit trail lives on the requirement (REQ-018-uiy).
   const changes = props.vault.docs
-    .filter((d) => d.kind === "change")
+    .filter((d) => d.kind === "change" && d.data.status !== "approved")
     .sort((a, b) => Number(isOpen(b)) - Number(isOpen(a)) || String(b.data.id).localeCompare(String(a.data.id)));
   const waitingCount = changes.filter(isOpen).length;
 

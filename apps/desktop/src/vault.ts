@@ -130,6 +130,23 @@ export async function createTopic(vault: Vault, title: string, description = "")
   return doc;
 }
 
+/**
+ * Audit trail copied from a change request onto the requirement it becomes (REQ-018-uiy).
+ * Fields the request never recorded are left out rather than guessed.
+ */
+export function auditOf(cr: Doc, approvedBy: string | undefined, approvedAt: string | undefined): Meta {
+  const questions = questionsOf(cr);
+  return {
+    source: cr.data.id,
+    ...(cr.data.requested_by ? { requested_by: cr.data.requested_by } : {}),
+    ...(cr.data.created ? { requested_at: cr.data.created } : {}),
+    ...(approvedBy ? { approved_by: approvedBy } : {}),
+    ...(approvedAt ? { approved_at: approvedAt } : {}),
+    ...(cr.data.revision ? { revision: cr.data.revision } : {}),
+    ...(questions.length ? { questions } : {}),
+  };
+}
+
 export function topicsOf(vault: Vault): Doc[] {
   return vault.docs.filter((d) => d.kind === "topic");
 }
@@ -150,7 +167,12 @@ export async function approveChange(vault: Vault, cr: Doc): Promise<Doc> {
   const req = await createItem(
     vault,
     "requirement",
-    { title: cr.data.title ?? cr.data.id, status: "approved", source: cr.data.id, ...(topic ? { topic } : {}) },
+    {
+      title: cr.data.title ?? cr.data.id,
+      status: "approved",
+      ...(topic ? { topic } : {}),
+      ...auditOf(cr, vault.identity, new Date().toISOString()),
+    },
     cr.body.replace(/^#[^\n]*\n+/, ""),
   );
   const updated: Doc = {
