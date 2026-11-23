@@ -1,8 +1,9 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { renderFrontmatter, slugify } from "./markdown.js";
-import { nextId } from "./vault.js";
+import { nextId, renderFrontmatter, slugify } from "./markdown.js";
+import { loadVault } from "./vault.js";
 import type { ChangeRequestMeta, TraceEntry, Vault } from "./types.js";
 
 export interface ProposeChangeInput {
@@ -44,4 +45,60 @@ export async function linkWork(vault: Vault, entry: Omit<TraceEntry, "at">): Pro
   const record: TraceEntry = { at: new Date().toISOString(), ...entry };
   await appendFile(join(vault.dir, "trace.jsonl"), JSON.stringify(record) + "\n");
   return record;
+}
+
+export interface ChangeDecision {
+  id: string;
+  title: string;
+  status: ChangeRequestMeta["status"];
+  /** Requirement created when the change was approved in the app. */
+  requirement?: string;
+  decided?: string;
+  /** What the assistant should do now. */
+  next: string;
+}
+
+function decisionOf(meta: ChangeRequestMeta & { requirement?: unknown; decided?: unknown }): ChangeDecision {
+  const requirement = typeof meta.requirement === "string" ? meta.requirement : undefined;
+  const next =
+    meta.status === "approved"
+      ? `Approved. Build it now within ${requirement ?? "the approved scope"} (read it with charter_get_requirement), then call charter_link_work.`
+      : meta.status === "rejected"
+        ? "Rejected. Do not build it; tell the user it was rejected."
+        : "Still waiting for the user to decide in the Charter app.";
+  return {
+    id: meta.id,
+    title: meta.title,
+    status: meta.status,
+    ...(requirement ? { requirement } : {}),
+    ...(meta.decided ? { decided: String(meta.decided) } : {}),
+    next,
+  };
+}
+
+export interface WaitOptions {
+  /** Give up after this long and return the still-pending decision. Omit to wait forever. */
+  timeoutMs?: number;
+  pollMs?: number;
+  signal?: AbortSignal;
+  onPoll?: (elapsedMs: number) => void;
+}
+
+/**
+ * Wait until change request `id` is approved or rejected in the app.
+ * Re-reads the vault each poll, so it sees decisions made by any process.
+ */
+export async function waitForDecision(vaultDir: string, id: string, options: WaitOptions = {}): Promise<ChangeDecision> {
+  const { timeoutMs, pollMs = 1000, signal, onPoll } = options;
+  const started = Date.now();
+  for (;;) {
+    const vault = await loadVault(vaultDir);
+    const cr = vault.changes.find((c) => c.data.id === id);
+    if (!cr) throw new Error(`No change request with id ${id}`);
+    const decision = decisionOf(cr.data);
+    const elapsed = Date.now() - started;
+    if (decision.status !== "proposed" || (timeoutMs !== undefined && elapsed >= timeoutMs)) return decision;
+    onPoll?.(elapsed);
+    await delay(pollMs, undefined, { signal });
+  }
 }

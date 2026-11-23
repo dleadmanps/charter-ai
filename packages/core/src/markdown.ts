@@ -27,3 +27,31 @@ export function slugify(title: string): string {
       .slice(0, 48) || "untitled"
   );
 }
+
+/** Next free id for a prefix, e.g. `REQ-004` after REQ-001..REQ-003. */
+export function nextId(prefix: string, existing: { data: { id: string } }[]): string {
+  const pattern = new RegExp(`^${prefix}-(\\d+)$`);
+  const max = existing.reduce((m, d) => {
+    const n = pattern.exec(d.data.id)?.[1];
+    return n ? Math.max(m, Number(n)) : m;
+  }, 0);
+  return `${prefix}-${String(max + 1).padStart(3, "0")}`;
+}
+
+export const FORMAT_VERSION = 1;
+
+/** Files of a new, empty vault, keyed by path relative to `.charter/`. */
+export function vaultTemplates(name: string): Record<string, string> {
+  return {
+    "charter.yaml": stringify({ name, format: FORMAT_VERSION }),
+    "prd.md": renderFrontmatter(
+      { type: "prd", status: "draft" },
+      `# ${name}: Product Requirements\n\n## Problem\n\n## Users\n\n## Goals\n\n## Non-goals\n`,
+    ),
+    "brd.md": renderFrontmatter(
+      { type: "brd", status: "draft" },
+      `# ${name}: Business Requirements\n\n## Business objective\n\n## Success metrics\n\n## Constraints\n`,
+    ),
+    "trace.jsonl": "",
+  };
+}

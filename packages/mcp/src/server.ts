@@ -1,13 +1,38 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { checkChange, findVault, inScope, linkWork, loadVault, proposeChange, type Vault } from "@charter/core";
+import {
+  checkChange,
+  findVault,
+  inScope,
+  linkWork,
+  loadVault,
+  proposeChange,
+  waitForDecision,
+  type Vault,
+} from "@charter/core";
+
+const CLI_PATH = fileURLToPath(new URL("./cli.js", import.meta.url));
+
+/** Shell command that blocks until a change request is decided (for background tasks). */
+export function waitCommand(vaultDir: string, id: string): string {
+  const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  return `node ${quote(CLI_PATH)} wait ${id} --vault ${quote(dirname(vaultDir))}`;
+}
 
 const INSTRUCTIONS = `Charter holds this project's approved PRD/BRD scope. It is the gate for what gets built.
 Before implementing any new feature or behaviour, call charter_check_change with a one-line description.
 - matches_requirement: build it, staying inside what the requirement says; afterwards call charter_link_work.
 - conflicts_with_exclusion or no_match: do not build it. Tell the user it is outside the approved scope and
   call charter_propose_change so they can approve it in Charter. Bug fixes, refactors and tests for existing
-  scope do not need a change request.
+  scope do not need a change request. A lexical match on generic words is not coverage: read the requirement.
+After proposing a change, wait for the user's decision instead of ending the task:
+- If you can run background shell commands that wake you when they exit (Claude Code can), run the
+  \`waitCommand\` from the charter_propose_change result in the background, tell the user the change request is
+  waiting for approval in the Charter app, and end your turn. When it exits, act on the printed decision.
+- Otherwise call charter_wait_for_decision, repeating it while the status is still "proposed".
+On "approved", build the change within the new requirement and call charter_link_work. On "rejected", drop it.
 Never edit files in .charter/ directly; the user approves scope in the Charter app.`;
 
 function text(value: unknown) {
@@ -108,7 +133,43 @@ export function createServer(vaultPath?: string): McpServer {
     ({ title, rationale, affects }) =>
       withVault(async (vault) => {
         const cr = await proposeChange(vault, { title, rationale, affects, requestedBy: "assistant" });
-        return { ...cr, next: "Tell the user this change request is waiting for approval in Charter." };
+        return {
+          ...cr,
+          waitCommand: waitCommand(vault.dir, cr.id),
+          next:
+            "Tell the user this change request is waiting for approval in the Charter app. Then wait for the decision: " +
+            "run waitCommand as a background command if you can, otherwise call charter_wait_for_decision.",
+        };
+      }),
+  );
+
+  server.registerTool(
+    "charter_wait_for_decision",
+    {
+      title: "Wait for a change request decision",
+      description:
+        "Block until the user approves or rejects a change request in the Charter app, or until the timeout passes. " +
+        "Returns the status and what to do next; call again if it is still \"proposed\".",
+      inputSchema: {
+        id: z.string().describe("Change request id, e.g. CR-002"),
+        timeout_seconds: z.number().int().min(1).max(3600).default(300).describe("How long to wait before returning"),
+      },
+    },
+    ({ id, timeout_seconds }, extra) =>
+      withVault(async (vault) => {
+        const progressToken = extra._meta?.progressToken;
+        return waitForDecision(vault.dir, id, {
+          timeoutMs: timeout_seconds * 1000,
+          signal: extra.signal,
+          // Progress notifications keep clients that reset their timeout on progress from giving up.
+          onPoll: (elapsed) => {
+            if (progressToken === undefined || elapsed % 10_000 >= 1000) return;
+            void extra.sendNotification({
+              method: "notifications/progress",
+              params: { progressToken, progress: Math.floor(elapsed / 1000), total: timeout_seconds, message: `Waiting for ${id}` },
+            });
+          },
+        });
       }),
   );
 

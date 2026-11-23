@@ -14,7 +14,7 @@ When you build software with an AI assistant, scope grows one prompt at a time. 
 
 - **Vault (`.charter/`)**: plain markdown with YAML frontmatter, like an Obsidian vault. It is readable without Charter and versioned with your code.
 - **MCP server**: the layer the assistant goes through. It can read and propose changes, but only you can approve scope.
-- **Desktop app**: a Tauri + React + CodeMirror editor for the vault (early scaffold).
+- **Desktop app**: a Tauri + React + CodeMirror editor for the vault: open a project, edit documents, approve or reject change requests.
 
 No API key is needed. The assistant connected over MCP does the reasoning, and Charter supplies the scope and records the decisions.
 
@@ -40,8 +40,20 @@ Only `approved` and `done` requirements count as in scope.
 | `charter_get_scope` | Approved requirements, exclusions, open change requests and the PRD |
 | `charter_get_requirement` | Full text of one REQ, OOS or CR |
 | `charter_check_change` | Checks a one-line change description against scope: `matches_requirement`, `conflicts_with_exclusion` or `no_match` |
-| `charter_propose_change` | Records an out-of-scope request as a `proposed` change request |
+| `charter_propose_change` | Records an out-of-scope request as a `proposed` change request, and returns a `waitCommand` |
+| `charter_wait_for_decision` | Blocks until you approve or reject a change request in the app (with a timeout) |
 | `charter_link_work` | Links finished work to the requirement ids it serves |
+
+### Approving resumes the agent
+
+When the assistant proposes a change, it doesn't just stop. It waits for your decision:
+
+1. The assistant calls `charter_propose_change` and tells you a change request is waiting.
+2. It waits. Claude Code runs the returned `charter wait CR-xxx` command as a background task and ends its turn. Other clients call `charter_wait_for_decision`.
+3. You click **Approve and add to scope** (or **Reject**) in the app.
+4. The wait finishes, and the assistant wakes up and builds the change under the new requirement, or drops it if you rejected it.
+
+This needs the assistant's session to still be open. A closed session is not restarted.
 
 ## Development
 

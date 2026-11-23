@@ -1,0 +1,133 @@
+import { invoke } from "@tauri-apps/api/core";
+import { parse } from "yaml";
+import { nextId, parseFrontmatter, renderFrontmatter, vaultTemplates } from "@charter/core/markdown";
+
+export type DocKind = "prd" | "brd" | "requirement" | "exclusion" | "change";
+export type Meta = Record<string, unknown> & { id?: string; title?: string; status?: string };
+
+export interface Doc {
+  /** Path relative to `.charter/`. */
+  rel: string;
+  kind: DocKind;
+  data: Meta;
+  body: string;
+}
+
+export interface Vault {
+  dir: string;
+  project: string;
+  name: string;
+  docs: Doc[];
+}
+
+interface Snapshot {
+  dir: string;
+  project: string;
+  files: { rel: string; content: string }[];
+}
+
+export const REQUIREMENT_STATUSES = ["draft", "approved", "done", "dropped"] as const;
+export const PRIORITIES = ["must", "should", "could", "wont"] as const;
+
+const FOLDER_KIND: Record<string, DocKind> = {
+  requirements: "requirement",
+  exclusions: "exclusion",
+  changes: "change",
+};
+
+function kindOf(rel: string): DocKind | undefined {
+  if (rel === "prd.md") return "prd";
+  if (rel === "brd.md") return "brd";
+  return FOLDER_KIND[rel.split("/")[0]];
+}
+
+/** Thrown by `openVault` when the folder has no `.charter/charter.yaml`. */
+export class NoVaultError extends Error {}
+
+export async function openVault(path: string): Promise<Vault> {
+  let snap: Snapshot;
+  try {
+    snap = await invoke<Snapshot>("open_vault", { path });
+  } catch (err) {
+    if (err === "NO_VAULT") throw new NoVaultError(path);
+    throw new Error(String(err));
+  }
+  let name = snap.project.split("/").pop() ?? "Project";
+  const docs: Doc[] = [];
+  for (const file of snap.files) {
+    if (file.rel === "charter.yaml") {
+      name = (parse(file.content) as { name?: string } | null)?.name ?? name;
+      continue;
+    }
+    const kind = kindOf(file.rel);
+    if (!kind) continue;
+    const { data, body } = parseFrontmatter<Meta>(file.content);
+    // Folder docs without an id are not vault items (same rule as the MCP server).
+    if (kind !== "prd" && kind !== "brd" && typeof data.id !== "string") continue;
+    docs.push({ rel: file.rel, kind, data, body: body.replace(/^\n+/, "") });
+  }
+  return { dir: snap.dir, project: snap.project, name, docs };
+}
+
+function write(dir: string, rel: string, content: string, createNew = false) {
+  return invoke<void>("write_vault_file", { dir, rel, content, createNew });
+}
+
+export function saveDoc(vault: Vault, doc: Doc) {
+  return write(vault.dir, doc.rel, renderFrontmatter(doc.data, doc.body));
+}
+
+export async function createVault(project: string, name: string) {
+  const dir = `${project.replace(/\/+$/, "")}/.charter`;
+  for (const [rel, content] of Object.entries(vaultTemplates(name))) {
+    await write(dir, rel, content, true);
+  }
+}
+
+const NEW_ITEM = {
+  requirement: { prefix: "REQ", folder: "requirements", title: "New requirement" },
+  exclusion: { prefix: "OOS", folder: "exclusions", title: "New exclusion" },
+} as const;
+
+function itemsOf(vault: Vault, kind: DocKind) {
+  return vault.docs.filter((d) => d.kind === kind) as (Doc & { data: { id: string } })[];
+}
+
+export async function createItem(vault: Vault, kind: "requirement" | "exclusion", fields: Meta = {}, body = "") {
+  const spec = NEW_ITEM[kind];
+  const id = nextId(spec.prefix, itemsOf(vault, kind));
+  const data: Meta =
+    kind === "requirement"
+      ? { id, title: spec.title, status: "draft", priority: "should", ...fields }
+      : { id, title: spec.title, ...fields };
+  const doc: Doc = { rel: `${spec.folder}/${id}.md`, kind, data, body };
+  await write(vault.dir, doc.rel, renderFrontmatter(data, body), true);
+  return doc;
+}
+
+/**
+ * Approving a change request is what widens scope: the CR is marked approved and
+ * a new approved requirement is created from it, so the MCP gate now lets it through.
+ */
+export async function approveChange(vault: Vault, cr: Doc): Promise<Doc> {
+  const req = await createItem(
+    vault,
+    "requirement",
+    { title: cr.data.title ?? cr.data.id, status: "approved", source: cr.data.id },
+    cr.body.replace(/^#[^\n]*\n+/, ""),
+  );
+  const updated: Doc = {
+    ...cr,
+    data: { ...cr.data, status: "approved", decided: today(), requirement: req.data.id },
+  };
+  await saveDoc(vault, updated);
+  return req;
+}
+
+export async function rejectChange(vault: Vault, cr: Doc) {
+  await saveDoc(vault, { ...cr, data: { ...cr.data, status: "rejected", decided: today() } });
+}
+
+function today() {
+  return new Date().toISOString().slice(0, 10);
+}

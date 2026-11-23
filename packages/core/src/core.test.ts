@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkChange, findVault, initVault, linkWork, loadVault, proposeChange, renderFrontmatter } from "./index.js";
+import { checkChange, findVault, initVault, linkWork, loadVault, proposeChange, renderFrontmatter, waitForDecision } from "./index.js";
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "charter-test-"));
@@ -64,4 +64,21 @@ test("linkWork rejects unknown ids and appends trace lines", async () => {
   await linkWork(vault, { requirements: ["REQ-001"], summary: "task model", files: ["src/task.ts"] });
   const lines = (await readFile(join(vault.dir, "trace.jsonl"), "utf8")).trim().split("\n");
   assert.equal(JSON.parse(lines[0]).requirements[0], "REQ-001");
+});
+
+test("waitForDecision resolves when the CR is approved, and times out while pending", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  const cr = await proposeChange(vault, { title: "Dark mode", rationale: "Nice.", requestedBy: "assistant" });
+
+  const pending = await waitForDecision(vault.dir, cr.id, { timeoutMs: 30, pollMs: 10 });
+  assert.equal(pending.status, "proposed");
+  await assert.rejects(waitForDecision(vault.dir, "CR-999", { timeoutMs: 10 }), /No change request/);
+
+  const waiting = waitForDecision(vault.dir, cr.id, { pollMs: 10 });
+  const text = await readFile(cr.path, "utf8");
+  await writeFile(cr.path, text.replace("status: proposed", "status: approved\nrequirement: REQ-003"));
+  const decision = await waiting;
+  assert.equal(decision.status, "approved");
+  assert.equal(decision.requirement, "REQ-003");
+  assert.match(decision.next, /Build it now within REQ-003/);
 });

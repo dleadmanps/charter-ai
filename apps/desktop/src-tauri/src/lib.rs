@@ -1,6 +1,113 @@
+use serde::Serialize;
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+
+const VAULT_DIR: &str = ".charter";
+const DOC_FOLDERS: [&str; 3] = ["requirements", "exclusions", "changes"];
+const ALLOWED_EXTENSIONS: [&str; 3] = ["md", "yaml", "jsonl"];
+
+#[derive(Serialize)]
+struct VaultFile {
+  /// Path relative to the vault directory, always with `/` separators.
+  rel: String,
+  content: String,
+}
+
+#[derive(Serialize)]
+struct VaultSnapshot {
+  /// Absolute path of the `.charter` directory.
+  dir: String,
+  /// Absolute path of the project folder that contains it.
+  project: String,
+  files: Vec<VaultFile>,
+}
+
+/// Accept either a project folder or the `.charter` folder itself.
+fn vault_dir_for(path: &Path) -> PathBuf {
+  if path.file_name().is_some_and(|n| n == VAULT_DIR) {
+    path.to_path_buf()
+  } else {
+    path.join(VAULT_DIR)
+  }
+}
+
+fn read_text(dir: &Path, rel: &str, files: &mut Vec<VaultFile>) -> Result<(), String> {
+  let path = dir.join(rel);
+  if path.is_file() {
+    let content = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    files.push(VaultFile { rel: rel.to_string(), content });
+  }
+  Ok(())
+}
+
+/// Read every document in a vault. Errors with `NO_VAULT` if the folder has none.
+#[tauri::command]
+fn open_vault(path: String) -> Result<VaultSnapshot, String> {
+  let dir = vault_dir_for(Path::new(&path));
+  if !dir.join("charter.yaml").is_file() {
+    return Err("NO_VAULT".into());
+  }
+  let mut files = Vec::new();
+  for rel in ["charter.yaml", "prd.md", "brd.md"] {
+    read_text(&dir, rel, &mut files)?;
+  }
+  for folder in DOC_FOLDERS {
+    let Ok(entries) = fs::read_dir(dir.join(folder)) else { continue };
+    let mut names: Vec<String> = entries
+      .filter_map(|e| e.ok())
+      .map(|e| e.file_name().to_string_lossy().into_owned())
+      .filter(|n| n.ends_with(".md"))
+      .collect();
+    names.sort();
+    for name in names {
+      read_text(&dir, &format!("{folder}/{name}"), &mut files)?;
+    }
+  }
+  let project = dir.parent().unwrap_or(&dir).to_string_lossy().into_owned();
+  Ok(VaultSnapshot { dir: dir.to_string_lossy().into_owned(), project, files })
+}
+
+/// Resolve `rel` inside the vault, refusing anything that could escape it.
+fn safe_path(dir: &str, rel: &str) -> Result<PathBuf, String> {
+  let dir = Path::new(dir);
+  if dir.file_name().is_none_or(|n| n != VAULT_DIR) {
+    return Err(format!("Not a Charter vault directory: {}", dir.display()));
+  }
+  let rel_path = Path::new(rel);
+  if !rel_path.components().all(|c| matches!(c, Component::Normal(_))) {
+    return Err(format!("Invalid path: {rel}"));
+  }
+  let ext = rel_path.extension().and_then(|e| e.to_str()).unwrap_or("");
+  if !ALLOWED_EXTENSIONS.contains(&ext) {
+    return Err(format!("Refusing to write .{ext} files: {rel}"));
+  }
+  Ok(dir.join(rel_path))
+}
+
+/// Write a vault file. With `create_new`, fails instead of overwriting an existing file.
+#[tauri::command]
+fn write_vault_file(dir: String, rel: String, content: String, create_new: bool) -> Result<(), String> {
+  let path = safe_path(&dir, &rel)?;
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+  let mut options = fs::OpenOptions::new();
+  options.write(true);
+  if create_new {
+    options.create_new(true);
+  } else {
+    options.create(true).truncate(true);
+  }
+  let mut file = options.open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+  file.write_all(content.as_bytes()).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
+    .plugin(tauri_plugin_dialog::init())
+    .invoke_handler(tauri::generate_handler![open_vault, write_vault_file])
     .setup(|app| {
       if cfg!(debug_assertions) {
         app.handle().plugin(
@@ -13,4 +120,40 @@ pub fn run() {
     })
     .run(tauri::generate_context!())
     .expect("error while building tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn safe_path_rejects_escapes_and_bad_types() {
+    let dir = "/tmp/project/.charter";
+    assert!(safe_path(dir, "requirements/REQ-001-x.md").is_ok());
+    assert!(safe_path(dir, "../secret.md").is_err());
+    assert!(safe_path(dir, "/etc/passwd.md").is_err());
+    assert!(safe_path(dir, "run.sh").is_err());
+    assert!(safe_path("/tmp/project", "prd.md").is_err());
+  }
+
+  #[test]
+  fn open_and_write_round_trip() {
+    let root = std::env::temp_dir().join(format!("charter-rs-{}", std::process::id()));
+    let dir = root.join(VAULT_DIR);
+    let dir_s = dir.to_string_lossy().into_owned();
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(open_vault(root.to_string_lossy().into()).err().as_deref(), Some("NO_VAULT"));
+
+    write_vault_file(dir_s.clone(), "charter.yaml".into(), "name: T\nformat: 1\n".into(), true).unwrap();
+    write_vault_file(dir_s.clone(), "changes/CR-001-a.md".into(), "one".into(), true).unwrap();
+    // create_new must not clobber an existing file; a plain write must.
+    assert!(write_vault_file(dir_s.clone(), "changes/CR-001-a.md".into(), "x".into(), true).is_err());
+    write_vault_file(dir_s.clone(), "changes/CR-001-a.md".into(), "two".into(), false).unwrap();
+
+    let snap = open_vault(root.to_string_lossy().into()).unwrap();
+    let rels: Vec<_> = snap.files.iter().map(|f| f.rel.as_str()).collect();
+    assert_eq!(rels, ["charter.yaml", "changes/CR-001-a.md"]);
+    assert_eq!(snap.files[1].content, "two");
+    fs::remove_dir_all(&root).unwrap();
+  }
 }

@@ -1,12 +1,11 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { parse, stringify } from "yaml";
-import { parseFrontmatter, renderFrontmatter } from "./markdown.js";
+import { parse } from "yaml";
+import { parseFrontmatter, vaultTemplates } from "./markdown.js";
 import type { Vault, VaultConfig, VaultDoc } from "./types.js";
 
 export const VAULT_DIR = ".charter";
-export const FORMAT_VERSION = 1;
 
 /** Walk up from `start` until a directory containing `.charter/` is found. */
 export function findVault(start: string): string | undefined {
@@ -66,32 +65,8 @@ export async function initVault(projectDir: string, name: string): Promise<strin
   for (const sub of ["requirements", "exclusions", "changes"]) {
     await mkdir(join(dir, sub), { recursive: true });
   }
-  const config: VaultConfig = { name, format: FORMAT_VERSION };
-  await writeFile(join(dir, "charter.yaml"), stringify(config));
-  await writeFile(
-    join(dir, "prd.md"),
-    renderFrontmatter(
-      { type: "prd", status: "draft" },
-      `# ${name}: Product Requirements\n\n## Problem\n\n## Users\n\n## Goals\n\n## Non-goals\n`,
-    ),
-  );
-  await writeFile(
-    join(dir, "brd.md"),
-    renderFrontmatter(
-      { type: "brd", status: "draft" },
-      `# ${name}: Business Requirements\n\n## Business objective\n\n## Success metrics\n\n## Constraints\n`,
-    ),
-  );
-  await writeFile(join(dir, "trace.jsonl"), "");
+  for (const [rel, content] of Object.entries(vaultTemplates(name))) {
+    await writeFile(join(dir, rel), content);
+  }
   return dir;
-}
-
-/** Next free id for a prefix, e.g. `REQ-004` after REQ-001..REQ-003. */
-export function nextId(prefix: string, existing: { data: { id: string } }[]): string {
-  const pattern = new RegExp(`^${prefix}-(\\d+)$`);
-  const max = existing.reduce((m, d) => {
-    const n = pattern.exec(d.data.id)?.[1];
-    return n ? Math.max(m, Number(n)) : m;
-  }, 0);
-  return `${prefix}-${String(max + 1).padStart(3, "0")}`;
 }
