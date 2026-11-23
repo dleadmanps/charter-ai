@@ -27,15 +27,17 @@ import {
 
 const LAST_PROJECT = "charter.lastProject";
 
-type Tab = DocKind;
+type Tab = "prd" | "brd" | "requirement";
 const TABS: { tab: Tab; label: string }[] = [
   { tab: "prd", label: "PRD" },
   { tab: "brd", label: "BRD" },
   { tab: "requirement", label: "Requirements" },
-  { tab: "exclusion", label: "Out of scope" },
-  { tab: "change", label: "Change requests" },
 ];
-const LIST_TABS: Tab[] = ["requirement", "exclusion", "change"];
+
+/** Requirements, change requests, exclusions and topics all live on the Requirements tab (REQ-016-9hn). */
+function tabOf(kind: DocKind): Tab {
+  return kind === "prd" || kind === "brd" ? kind : "requirement";
+}
 const SAVE_DELAY_MS = 400;
 /** How often a shared vault pulls teammates' changes. */
 const SYNC_INTERVAL_MS = 7000;
@@ -150,8 +152,8 @@ export function App() {
   useEffect(() => {
     const doc = vault?.docs.find((d) => d.rel === selected);
     if (!doc) return;
-    setTab(doc.kind);
-    lastInTab.current.set(doc.kind, doc.rel);
+    setTab(tabOf(doc.kind));
+    lastInTab.current.set(tabOf(doc.kind), doc.rel);
   }, [selected, vault]);
 
   // Close the context menu on any click, scroll or Escape.
@@ -300,13 +302,13 @@ export function App() {
     );
   }
 
-  const doc = vault.docs.find((d) => d.rel === selected && d.kind === tab) ?? null;
+  const doc = vault.docs.find((d) => d.rel === selected && tabOf(d.kind) === tab && d.kind !== "topic") ?? null;
   const proposed = waiting.length;
-  const isList = LIST_TABS.includes(tab);
+  const isList = tab === "requirement";
 
   function openTab(next: Tab) {
     setTab(next);
-    const docs = vault!.docs.filter((d) => d.kind === next);
+    const docs = vault!.docs.filter((d) => tabOf(d.kind) === next && d.kind !== "topic");
     const last = lastInTab.current.get(next);
     setSelected(docs.find((d) => d.rel === last)?.rel ?? docs[0]?.rel ?? null);
   }
@@ -328,7 +330,7 @@ export function App() {
               onClick={() => openTab(t.tab)}
             >
               {t.label}
-              {t.tab === "change" && proposed > 0 && <span className="count">{proposed}</span>}
+              {t.tab === "requirement" && proposed > 0 && <span className="count">{proposed}</span>}
             </button>
           ))}
         </nav>
@@ -375,34 +377,12 @@ export function App() {
                 onSelect={setSelected}
                 onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
                 onAdd={() => run(async () => (await createItem(vault, "requirement")).rel)}
+                onAddExclusion={() => run(async () => (await createItem(vault, "exclusion")).rel)}
                 renaming={renaming}
                 onRename={(rel, title) => {
                   setRenaming(null);
                   if (title.trim()) update(rel, { data: { title: title.trim() } });
                 }}
-              />
-            )}
-            {tab === "exclusion" && (
-              <Section
-                title="Out of scope"
-                vault={vault}
-                kinds={["exclusion"]}
-                selected={selected}
-                onSelect={setSelected}
-                onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
-                onAdd={() => run(async () => (await createItem(vault, "exclusion")).rel)}
-                empty="Nothing excluded yet."
-              />
-            )}
-            {tab === "change" && (
-              <Section
-                title={proposed ? `Change requests · ${proposed} waiting` : "Change requests"}
-                vault={vault}
-                kinds={["change"]}
-                selected={selected}
-                onSelect={setSelected}
-                onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
-                empty="None yet. The AI assistant files these when asked for out-of-scope work."
               />
             )}
           </aside>
@@ -419,7 +399,7 @@ export function App() {
               ))}
             </div>
           )}
-          {proposed > 0 && tab !== "change" && (
+          {proposed > 0 && doc?.kind !== "change" && (
             <button type="button" className="banner attention" onClick={() => setSelected(waiting[0].rel)}>
               {proposed === 1 ? "1 change request needs" : `${proposed} change requests need`} your approval:{" "}
               <strong>{label(waiting[0])}</strong>
@@ -491,41 +471,6 @@ export function App() {
         </div>
       )}
     </div>
-  );
-}
-
-function Section(props: {
-  title: string;
-  vault: Vault;
-  kinds: DocKind[];
-  selected: string | null;
-  onSelect: (rel: string) => void;
-  onAdd?: () => void;
-  onMenu?: (doc: Doc, x: number, y: number) => void;
-  empty?: string;
-}) {
-  const docs = props.vault.docs.filter((d) => props.kinds.includes(d.kind));
-  return (
-    <section>
-      <h2>
-        {props.title}
-        {props.onAdd && (
-          <button type="button" className="add" title="New" onClick={props.onAdd}>
-            +
-          </button>
-        )}
-      </h2>
-      {docs.length === 0 && props.empty && <p className="muted small">{props.empty}</p>}
-      {docs.map((d) => (
-        <EntryItem
-          key={d.rel}
-          doc={d}
-          selected={d.rel === props.selected}
-          onSelect={() => props.onSelect(d.rel)}
-          onMenu={props.onMenu ? (x, y) => props.onMenu!(d, x, y) : undefined}
-        />
-      ))}
-    </section>
   );
 }
 
@@ -845,6 +790,7 @@ function RequirementList(props: {
   onSelect: (rel: string) => void;
   onMenu: (doc: Doc, x: number, y: number) => void;
   onAdd: () => void;
+  onAddExclusion: () => void;
   renaming: string | null;
   onRename: (rel: string, title: string) => void;
 }) {
@@ -856,18 +802,39 @@ function RequirementList(props: {
   const q = query.trim().toLowerCase();
   const matches = (d: Doc) => !q || `${d.data.id ?? ""} ${label(d)}`.toLowerCase().includes(q);
 
-  const groups = [
-    ...topics.map((t) => ({ key: t.rel, topic: t as Doc | null, title: label(t), all: requirements.filter((r) => r.data.topic === t.data.id) })),
+  const isOpen = (d: Doc) => d.data.status === "proposed" || d.data.status === "needs_info";
+  // Open change requests first, decided ones after; newest id first within each.
+  const changes = props.vault.docs
+    .filter((d) => d.kind === "change")
+    .sort((a, b) => Number(isOpen(b)) - Number(isOpen(a)) || String(b.data.id).localeCompare(String(a.data.id)));
+  const waitingCount = changes.filter(isOpen).length;
+
+  type Group = { key: string; topic: Doc | null; title: string; note?: string; all: Doc[]; always: boolean; onAdd?: () => void };
+  const groups: Group[] = [
+    // Change requests are always first.
+    { key: "__changes", topic: null, title: "Change requests", note: waitingCount ? `${waitingCount} waiting` : undefined, all: changes, always: true },
+    ...topics.map((t) => ({ key: t.rel, topic: t as Doc | null, title: label(t), all: requirements.filter((r) => r.data.topic === t.data.id), always: true })),
     {
       key: "__unfiled",
-      topic: null as Doc | null,
+      topic: null,
       title: "Unfiled",
       all: requirements.filter((r) => typeof r.data.topic !== "string" || !known.has(r.data.topic)),
+      always: false,
     },
-  ]
+    // Out of scope is a default topic: always present, not renamable or removable.
+    {
+      key: "__oos",
+      topic: null,
+      title: "Out of scope",
+      all: props.vault.docs.filter((d) => d.kind === "exclusion"),
+      always: true,
+      onAdd: props.onAddExclusion,
+    },
+  ];
+  const visible = groups
     .map((g) => ({ ...g, shown: g.title.toLowerCase().includes(q) ? g.all : g.all.filter(matches) }))
-    // Empty groups: keep real topics visible (so they can be renamed or removed) unless searching.
-    .filter((g) => g.shown.length > 0 || (!q && g.topic));
+    // Empty groups stay visible when not searching if they are permanent or real topics (so they can be removed).
+    .filter((g) => g.shown.length > 0 || (!q && g.always));
 
   return (
     <section>
@@ -877,9 +844,15 @@ function RequirementList(props: {
           +
         </button>
       </h2>
-      <input className="search" type="search" placeholder="Search requirements or topics" value={query} onChange={(e) => setQuery(e.target.value)} />
-      {groups.length === 0 && <p className="muted small">{q ? "No matches." : "No requirements yet."}</p>}
-      {groups.map((g) => {
+      <input
+        className="search"
+        type="search"
+        placeholder="Search requirements, change requests, topics"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      {visible.length === 0 && <p className="muted small">No matches.</p>}
+      {visible.map((g) => {
         const open = q !== "" || !collapsed.has(g.key);
         return (
           <div key={g.key} className="topic">
@@ -895,6 +868,7 @@ function RequirementList(props: {
                 onBlur={(e) => props.onRename(g.topic!.rel, e.currentTarget.value)}
               />
             ) : (
+              <div className="topic-row">
               <button
                 type="button"
                 className="topic-heading"
@@ -915,8 +889,19 @@ function RequirementList(props: {
               >
                 <span className="caret">{open ? "▾" : "▸"}</span>
                 <span className="title">{g.title}</span>
-                <span className="muted small">{g.shown.length}</span>
+                <span className="muted small">{g.note ?? g.shown.length}</span>
               </button>
+              {g.onAdd && (
+                <button type="button" className="add" title="New exclusion" onClick={g.onAdd}>
+                  +
+                </button>
+              )}
+              </div>
+            )}
+            {open && g.shown.length === 0 && (
+              <p className="muted small empty-group">
+                {g.key === "__changes" ? "None yet. AI assistants file these for out-of-scope work." : "Empty."}
+              </p>
             )}
             {open &&
               g.shown.map((d) => (
