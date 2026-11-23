@@ -92,7 +92,8 @@ export function App() {
           ? { ...fresh, docs: fresh.docs.map((d) => (dirtyRef.current.has(d.rel) ? (current.docs.find((c) => c.rel === d.rel) ?? d) : d)) }
           : fresh;
       setVault(v);
-      setMissing(null);
+      // Background reloads (focus, sync) must not dismiss the Set up Charter screen (REQ-024-imh).
+      if (!quiet) setMissing(null);
       setError(null);
       setSelected((s) => (s && v.docs.some((d) => d.rel === s) ? s : (v.docs[0]?.rel ?? null)));
       storage((s) => s.setItem(LAST_PROJECT, v.project));
