@@ -7,3 +7,4 @@ export * from "./sync.js";
 export * from "./sessions.js";
 export * from "./setup.js";
 export * from "./intake.js";
+export * from "./presence.js";

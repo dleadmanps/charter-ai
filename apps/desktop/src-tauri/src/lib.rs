@@ -72,6 +72,23 @@ fn open_vault(path: String) -> Result<VaultSnapshot, String> {
   Ok(VaultSnapshot { dir: dir.to_string_lossy().into_owned(), project, files })
 }
 
+/// AI agents whose Charter MCP server is running for this vault on this computer:
+/// a presence file refreshed within the last 30 seconds (REQ-032-ml5).
+#[tauri::command]
+fn connected_agents(dir: String) -> Vec<String> {
+  let agents = Path::new(&dir).join(".sessions").join("agents");
+  let Ok(entries) = fs::read_dir(agents) else { return Vec::new() };
+  let fresh = std::time::Duration::from_secs(30);
+  entries
+    .filter_map(|e| e.ok())
+    .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+    .filter(|e| e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age <= fresh))
+    .filter_map(|e| fs::read_to_string(e.path()).ok())
+    .filter_map(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    .map(|v| v.get("name").and_then(|n| n.as_str()).unwrap_or("AI agent").to_string())
+    .collect()
+}
+
 /// Resolve `rel` inside the vault, refusing anything that could escape it.
 fn safe_path(dir: &str, rel: &str) -> Result<PathBuf, String> {
   let dir = Path::new(dir);
@@ -125,6 +142,7 @@ pub fn run() {
     .plugin(tauri_plugin_dialog::init())
     .invoke_handler(tauri::generate_handler![
       open_vault,
+      connected_agents,
       write_vault_file,
       remove_vault_file,
       intake::intake_status,

@@ -4,6 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
+  startPresence,
   isShared,
   publishVault,
   setupProject,
@@ -55,6 +56,16 @@ async function main(argv: string[]) {
     case "mcp": {
       const server = createServer(flag(args, "--vault"));
       await server.connect(new StdioServerTransport());
+      // Let the app show this agent as connected while the server runs (REQ-032-ml5).
+      const vaultDir = resolveVaultDir(flag(args, "--vault"));
+      if (vaultDir) {
+        const stop = await startPresence(vaultDir, () => server.server.getClientVersion()?.name ?? "AI agent").catch(() => undefined);
+        // The agent closing stdin ends the server.
+        process.stdin.once("end", () => {
+          stop?.();
+          process.exit(0);
+        });
+      }
       return;
     }
     case "wait": {

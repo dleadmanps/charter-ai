@@ -115,7 +115,7 @@ function sessionPath(vaultDir: string, id: string): string {
   return join(vaultDir, SESSIONS_DIR, `${id}.json`);
 }
 
-async function ensureIgnored(vaultDir: string) {
+export async function ensureIgnored(vaultDir: string) {
   const ignore = join(vaultDir, ".gitignore");
   const current = existsSync(ignore) ? await readFile(ignore, "utf8") : "";
   if (!current.split("\n").some((l) => l.trim() === `${SESSIONS_DIR}/`)) {

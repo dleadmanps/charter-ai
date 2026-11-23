@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
   checkChange,
+  connectedAgents,
+  startPresence,
   classifyIntake,
   openBugs,
   readIntakeConfig,
@@ -521,4 +523,18 @@ test("intake: the watch list is read from intake.yaml", async () => {
   assert.deepEqual(await readIntakeConfig(dir), { watch: [] });
   await writeFile(join(dir, "intake.yaml"), "watch:\n  - client@acme.test\n  - boss@acme.test\n");
   assert.deepEqual(await readIntakeConfig(dir), { watch: ["client@acme.test", "boss@acme.test"] });
+});
+
+test("presence: a running agent shows as connected until it stops or goes stale", async () => {
+  const { dir } = await fixture();
+  assert.deepEqual(await connectedAgents(dir), []);
+  let name = "AI agent";
+  const stop = await startPresence(dir, () => name);
+  name = "claude-code";
+  const [agent] = await connectedAgents(dir);
+  assert.equal(agent.pid, process.pid);
+  assert.match(await readFile(join(dir, ".gitignore"), "utf8"), /^\.sessions\/$/m);
+  assert.deepEqual(await connectedAgents(dir, Date.now() + 31_000), [], "stale after 30 seconds");
+  stop();
+  assert.deepEqual(await connectedAgents(dir), []);
 });

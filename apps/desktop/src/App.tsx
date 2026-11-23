@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import appIcon from "../src-tauri/icons/128x128.png";
 import { Home, rememberProject } from "./Home";
 import {
@@ -108,6 +109,8 @@ export function App() {
   const [sync, setSync] = useState<{ at?: Date; error?: string }>({});
   const [notice, setNotice] = useState<string[] | null>(null);
   // What the last project setup did (REQ-027-txx).
+  // AI agents connected to this project on this computer (REQ-032-ml5)
+  const [agents, setAgents] = useState<string[]>([]);
   // Intake (REQ-029-f0w)
   const [intakeConn, setIntakeConn] = useState<IntakeConnection>({ connected: false });
   const [checking, setChecking] = useState(false);
@@ -369,6 +372,19 @@ export function App() {
     intakeStatus().then(setIntakeConn, () => undefined);
   }, []);
 
+  // Checked every 5 seconds.
+  useEffect(() => {
+    const dir = vault?.dir;
+    if (!dir) {
+      setAgents([]);
+      return;
+    }
+    const check = () => void invoke<string[]>("connected_agents", { dir }).then(setAgents, () => setAgents([]));
+    check();
+    const timer = setInterval(check, 5000);
+    return () => clearInterval(timer);
+  }, [vault?.dir]);
+
   const checkIntake = useCallback(
     async (quiet = false) => {
       const v = vaultRef.current;
@@ -562,6 +578,13 @@ export function App() {
           ))}
         </nav>
         <div className="actions">
+          <span
+            className={`ai-status small ${agents.length ? "on" : "muted"}`}
+            title={agents.length ? `Connected: ${agents.join(", ")}` : "No AI agent is running for this project on this computer"}
+          >
+            <span className="dot" aria-hidden="true" />
+            {agents.length === 0 ? "No AI connected" : agents.length === 1 ? "AI connected" : `${agents.length} AI agents connected`}
+          </span>
           <span className={`sync small ${sync.error ? "error" : "muted"}`} title={sync.error ?? vault.project}>
             {vault.shared
               ? sync.error
