@@ -52,17 +52,43 @@ test("initVault refuses to overwrite", async () => {
   await assert.rejects(initVault(root, "Again"), /already exists/);
 });
 
-test("checkChange matches approved requirements only", async () => {
+test("checkChange never infers: word overlap alone is not in scope", async () => {
   const vault = await loadVault((await fixture()).dir);
-  assert.equal(checkChange(vault, "mark a task complete").signal, "matches_requirement");
-  // REQ-002 is a draft, so tagging is not in scope yet.
-  assert.equal(checkChange(vault, "tag tasks with tags").requirements.some((r) => r.id === "REQ-002"), false);
+  const check = checkChange(vault, "mark a task complete");
+  assert.equal(check.signal, "not_covered");
+  assert.equal(check.conflict, "Not covered by an approved requirement");
+  // Overlap only surfaces as a candidate to cite.
+  assert.deepEqual(check.candidates.map((c) => c.id), ["REQ-001"]);
 });
 
-test("checkChange flags exclusions and unmatched work", async () => {
+test("checkChange is in scope only with an approved requirement and a verbatim quote", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  const ok = checkChange(vault, {
+    description: "mark a task complete",
+    requirement: "REQ-001",
+    quote: "Users can create a task with a title and **mark it complete**.",
+  });
+  assert.equal(ok.signal, "in_scope");
+  assert.equal(ok.requirement?.id, "REQ-001");
+  assert.equal(ok.report, undefined);
+
+  const invented = checkChange(vault, { description: "x", requirement: "REQ-001", quote: "Users can delete tasks forever" });
+  assert.equal(invented.signal, "not_covered");
+  assert.match(invented.conflict!, /REQ-001 does not state/);
+
+  const tooShort = checkChange(vault, { description: "x", requirement: "REQ-001", quote: "a task" });
+  assert.match(tooShort.conflict!, /No quote from REQ-001/);
+
+  const draft = checkChange(vault, { description: "tag tasks", requirement: "REQ-002", quote: "Tasks can carry tags." });
+  assert.equal(draft.conflict, "REQ-002 is draft, not approved");
+
+  assert.equal(checkChange(vault, { description: "x", requirement: "REQ-999", quote: "a b c d" }).conflict, "REQ-999 does not exist");
+});
+
+test("checkChange flags exclusions and uncovered work", async () => {
   const vault = await loadVault((await fixture()).dir);
   assert.equal(checkChange(vault, "add cloud sync between devices").signal, "conflicts_with_exclusion");
-  assert.equal(checkChange(vault, "build a pomodoro timer").signal, "no_match");
+  assert.equal(checkChange(vault, "build a pomodoro timer").signal, "not_covered");
 });
 
 test("proposeChange writes sequential proposed CRs", async () => {
@@ -107,7 +133,7 @@ test("out-of-scope checks carry a two-column conflict table", async () => {
     check.report,
     "| Request | Conflict |\n|---|---|\n| add cloud sync \\| between devices | OOS-001: Cloud sync |",
   );
-  assert.equal(checkChange(vault, "mark a task complete").report, undefined);
+  assert.match(checkChange(vault, "build a pomodoro timer").report!, /Not covered by an approved requirement/);
 });
 
 test("nextId numbers past suffixed ids and can add a suffix", () => {

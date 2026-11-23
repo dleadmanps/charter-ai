@@ -29,19 +29,44 @@ export interface ScopeMatch {
   shared: string[];
 }
 
-export type ScopeSignal = "matches_requirement" | "conflicts_with_exclusion" | "no_match";
+/**
+ * `in_scope` only when an approved requirement was cited and the quoted text was
+ * found in it. Charter never infers coverage (REQ-013).
+ */
+export type ScopeSignal = "in_scope" | "conflicts_with_exclusion" | "not_covered";
 
 export interface ScopeCheck {
   signal: ScopeSignal;
-  /** Why the change is out of scope, e.g. "OOS-001: Cloud sync". Absent when it matches. */
+  /** The verified requirement, when in scope. */
+  requirement?: { id: string; title: string; quote: string };
+  /** Why the change is out of scope, e.g. "OOS-001: Cloud sync". Absent when in scope. */
   conflict?: string;
-  /** Markdown table row-set to show the user verbatim when out of scope. */
+  /** Markdown table to show the user verbatim when out of scope. */
   report?: string;
-  requirements: ScopeMatch[];
+  /** Approved requirements sharing words with the change. Only hints for finding one to cite; never a verdict. */
+  candidates: ScopeMatch[];
+  /** Exclusions sharing words with the change. */
   exclusions: ScopeMatch[];
   /** Open change requests the change may duplicate. */
   pendingChanges: ScopeMatch[];
   guidance: string;
+}
+
+export interface CheckInput {
+  /** The change, in one sentence. */
+  description: string;
+  /** Approved requirement the assistant says covers the change. */
+  requirement?: string;
+  /** The exact sentence from that requirement that states the change. */
+  quote?: string;
+}
+
+/** Quotes shorter than this many words can't state a change on their own. */
+export const MIN_QUOTE_WORDS = 4;
+
+/** Whitespace- and case-insensitive text, with markdown emphasis and code marks dropped. */
+function normalize(text: string): string {
+  return text.replace(/[*_`]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 const NOT_COVERED = "Not covered by an approved requirement";
@@ -72,53 +97,73 @@ function rank(
 }
 
 /**
- * Compare a proposed change against the approved scope.
- *
- * This is a cheap lexical pre-filter, not the judge. The calling AI assistant
- * makes the final call using the returned requirements and guidance; Charter
- * itself needs no model or API key.
+ * Check a change against the approved scope, without inference: it is in scope
+ * only when the caller cites an approved requirement and quotes text from it
+ * that Charter finds there word for word. Everything else is a change request.
  */
-export function checkChange(vault: Vault, description: string, threshold = 0.25): ScopeCheck {
+export function checkChange(vault: Vault, input: CheckInput | string, threshold = 0.25): ScopeCheck {
+  const { description, requirement, quote } = typeof input === "string" ? { description: input } : input;
   const query = terms(description);
-  const requirements = rank(query, inScope(vault), threshold);
+  const candidates = rank(query, inScope(vault), threshold);
   const exclusions = rank(query, vault.exclusions, threshold);
   const pendingChanges = rank(
     query,
     vault.changes.filter((c) => c.data.status === "proposed" || c.data.status === "needs_info"),
     threshold,
   );
+  const outOfScope = (signal: ScopeSignal, conflict: string, guidance: string): ScopeCheck => ({
+    signal,
+    conflict,
+    report: conflictTable([{ request: description, conflict }]),
+    candidates,
+    exclusions,
+    pendingChanges,
+    guidance,
+  });
+  const propose = "Out of scope. Show the user `report` only, then call charter_propose_change with this conflict.";
 
-  if (exclusions.length > 0 && (requirements.length === 0 || exclusions[0].score >= requirements[0].score)) {
-    const conflict = `${exclusions[0].id}: ${exclusions[0].title}`;
+  if (requirement) {
+    const req = vault.requirements.find((r) => r.data.id === requirement);
+    if (!req) return outOfScope("not_covered", `${requirement} does not exist`, propose);
+    if (req.data.status !== "approved" && req.data.status !== "done") {
+      return outOfScope("not_covered", `${requirement} is ${req.data.status}, not approved`, propose);
+    }
+    const cleanQuote = normalize(quote ?? "");
+    if (cleanQuote.split(" ").filter(Boolean).length < MIN_QUOTE_WORDS) {
+      return outOfScope(
+        "not_covered",
+        `No quote from ${requirement} that states this`,
+        `Quote the exact sentence (at least ${MIN_QUOTE_WORDS} words) from ${requirement} that states this change. ` +
+          "If no sentence states it, it is out of scope: show the user `report` and call charter_propose_change.",
+      );
+    }
+    if (!normalize(`${req.data.title}\n${req.body}`).includes(cleanQuote)) {
+      return outOfScope("not_covered", `${requirement} does not state "${quote!.trim()}"`, propose);
+    }
     return {
-      signal: "conflicts_with_exclusion",
-      conflict,
-      report: conflictTable([{ request: description, conflict }]),
-      requirements,
-      exclusions,
-      pendingChanges,
-      guidance: "Out of scope. Show the user `report`, then call charter_propose_change.",
-    };
-  }
-  if (requirements.length > 0) {
-    return {
-      signal: "matches_requirement",
-      requirements,
+      signal: "in_scope",
+      requirement: { id: req.data.id, title: req.data.title, quote: quote!.trim() },
+      candidates,
       exclusions,
       pendingChanges,
       guidance:
-        "Possible match. Read the requirement(s) to confirm they really cover this; if they do, build it and call " +
-        `charter_link_work. If not, treat it as out of scope with conflict "${NOT_COVERED}".`,
+        `In scope under ${req.data.id}. Build only what the quoted text states, nothing more; ` +
+        "then call charter_link_work. Anything beyond it is a separate change request.",
     };
   }
-  return {
-    signal: "no_match",
-    conflict: NOT_COVERED,
-    report: conflictTable([{ request: description, conflict: NOT_COVERED }]),
-    requirements,
-    exclusions,
-    pendingChanges,
-    guidance:
-      "Out of scope unless it is a fix, refactor or test for existing scope. Show the user `report`, then call charter_propose_change.",
-  };
+
+  if (exclusions.length > 0) {
+    return outOfScope(
+      "conflicts_with_exclusion",
+      `${exclusions[0].id}: ${exclusions[0].title}`,
+      "Resembles an explicit exclusion. Show the user `report` only, then call charter_propose_change.",
+    );
+  }
+  return outOfScope(
+    "not_covered",
+    NOT_COVERED,
+    "No requirement cited. If an approved requirement explicitly states this change, call charter_check_change again " +
+      "with its id and the exact sentence; `candidates` may help you find one. Otherwise: " +
+      propose,
+  );
 }

@@ -38,13 +38,16 @@ export function waitCommand(vaultDir: string, id: string): string {
   return `node ${quote(CLI_PATH)} wait ${id} --vault ${quote(dirname(vaultDir))}`;
 }
 
-const INSTRUCTIONS = `Charter holds this project's approved PRD/BRD scope. Check scope before building anything new.
-1. Call charter_check_change with a one-line description of the feature or behaviour.
-2. matches_requirement: read the requirement. If it really covers the change, build it, then call charter_link_work.
-   Matching on generic words is not coverage. Fixes, refactors and tests for existing scope need no check.
-3. Out of scope (conflicts_with_exclusion, no_match, or a match that does not really cover it):
-   call charter_propose_change with the conflict, and show the user ONLY its \`report\` field, verbatim.
-   No other explanation. If several requests are out of scope, merge them into one table.
+const INSTRUCTIONS = `Charter holds this project's approved PRD/BRD scope. Charter does not infer: a change is in scope
+only when an approved requirement explicitly states it. Anything else is a change or addition.
+1. Before ANY change to behaviour or appearance, however small, call charter_check_change with a one-line
+   description, the id of the approved requirement that states it, and the exact sentence from that
+   requirement (quote). Charter verifies the quote word for word. Never stretch a requirement to fit.
+   No requirement states it? Call with just the description. \`candidates\` only help you find one to cite.
+2. in_scope: build only what the quoted text states, then call charter_link_work. Nothing beyond the quote.
+3. Anything else (not_covered, conflicts_with_exclusion): call charter_propose_change with the conflict, and
+   show the user ONLY its \`report\` field, verbatim. No other explanation. Merge several into one table.
+   A bug fix needs no change request only when it restores behaviour an approved requirement states: cite it.
 4. Wait for the decision: run \`waitCommand\` as a background command if your client wakes you when it exits
    (Claude Code does), then end your turn; otherwise call charter_wait_for_decision until it is decided.
 5. On "approved", build it within the new requirement and call charter_link_work. On "rejected", drop it.
@@ -131,11 +134,19 @@ export function createServer(vaultPath?: string): McpServer {
     {
       title: "Check a change against scope",
       description:
-        "Before building a feature or behaviour, describe it in one line. Returns related approved requirements, " +
-        "conflicting exclusions and guidance on whether to proceed or propose a change request.",
-      inputSchema: { description: z.string().min(3).describe("What you are about to build, in one sentence") },
+        "Before any change, check it against scope. In scope only if you cite an approved requirement and quote the " +
+        "exact sentence that states the change; Charter verifies the quote. Otherwise returns the conflict table to " +
+        "show the user, and you file a change request.",
+      inputSchema: {
+        description: z.string().min(3).describe("What you are about to change, in one sentence"),
+        requirement: z.string().optional().describe("Id of the approved requirement that explicitly states this change"),
+        quote: z
+          .string()
+          .optional()
+          .describe("The exact sentence from that requirement stating the change, copied word for word"),
+      },
     },
-    ({ description }) => withVault(async (vault) => checkChange(vault, description)),
+    (input) => withVault(async (vault) => checkChange(vault, input)),
   );
 
   server.registerTool(

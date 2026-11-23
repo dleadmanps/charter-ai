@@ -18,6 +18,8 @@ When you build software with an AI assistant, scope grows one prompt at a time. 
 
 No API key is needed. The assistant connected over MCP does the reasoning, and Charter supplies the scope and records the decisions.
 
+**Charter does not infer.** A change is in scope only when an approved requirement states it explicitly. If it isn't written in a requirement, however small, it's a change or addition, and it becomes a change request.
+
 ### Vault layout
 
 ```
@@ -39,7 +41,7 @@ Only `approved` and `done` requirements count as in scope.
 |---|---|
 | `charter_get_scope` | Approved requirements, exclusions, open change requests and the PRD |
 | `charter_get_requirement` | Full text of one REQ, OOS or CR |
-| `charter_check_change` | Checks a one-line change description against scope: `matches_requirement`, `conflicts_with_exclusion` or `no_match` |
+| `charter_check_change` | Checks a change against scope. `in_scope` only when the AI cites an approved requirement and quotes the sentence that states the change, which Charter verifies word for word. Otherwise `not_covered` or `conflicts_with_exclusion`, with a conflict table |
 | `charter_propose_change` | Records an out-of-scope request as a `proposed` change request, and returns a `waitCommand` |
 | `charter_wait_for_decision` | Blocks until a change request is approved, rejected or gets a question (with a timeout) |
 | `charter_answer_question` | Submits the user's answer to a reviewer's question and revises the request with it |
