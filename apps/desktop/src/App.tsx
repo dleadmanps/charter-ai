@@ -320,6 +320,33 @@ export function App() {
     }
   }
 
+  // Open… on a folder without a vault: set up Charter there (REQ-024-imh). Cancel returns to the open project.
+  if (vault && missing) {
+    return (
+      <div className="welcome">
+        <h1>Charter</h1>
+        <CreateVault
+          project={missing}
+          onCreate={async (name) => {
+            try {
+              await createVault(missing, name);
+              setMissing(null);
+              await load(missing);
+              setGeneration((g) => g + 1);
+            } catch (err) {
+              setError(String(err));
+            }
+          }}
+          onCancel={() => {
+            setMissing(null);
+            setError(null);
+          }}
+        />
+        {error && <p className="error">{error}</p>}
+      </div>
+    );
+  }
+
   if (!vault) {
     return (
       <div className="welcome">
@@ -751,6 +778,7 @@ function CreateVault(props: { project: string; onCreate: (name: string) => void;
   const [name, setName] = useState(props.project.split("/").filter(Boolean).pop() ?? "My project");
   return (
     <div className="create">
+      <h2>Set up Charter</h2>
       <p>
         <strong>{props.project}</strong> has no Charter vault yet.
       </p>
@@ -760,10 +788,10 @@ function CreateVault(props: { project: string; onCreate: (name: string) => void;
       </label>
       <div className="row">
         <button className="primary" type="button" disabled={!name.trim()} onClick={() => props.onCreate(name.trim())}>
-          Create vault
+          Create
         </button>
         <button type="button" onClick={props.onCancel}>
-          Choose another folder
+          Cancel
         </button>
       </div>
     </div>
