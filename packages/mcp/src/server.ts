@@ -107,7 +107,7 @@ export function resolveVaultDir(explicit?: string): string | undefined {
 }
 
 export function createServer(vaultPath?: string): McpServer {
-  const server = new McpServer({ name: "charter", version: "0.1.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "charter", version: "1.0.0" }, { instructions: INSTRUCTIONS });
 
   // Reload on every call: the user edits the vault in the app while the assistant works.
   // The work session this assistant (one MCP server per assistant session) is in, if any (REQ-021-9d3).

@@ -1,6 +1,6 @@
 [package]
 name = "charter"
-version = "0.1.0"
+version = "1.0.0"
 description = "Charter: local PRD/BRD vault and scope gate"
 authors = ["dleadmanps"]
 license = ""
