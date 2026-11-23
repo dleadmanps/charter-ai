@@ -179,7 +179,7 @@ export async function startWork(
 /** Last git author of a vault file, when the vault is in git. */
 async function lastAuthor(vaultDir: string, path: string): Promise<string | undefined> {
   try {
-    const { stdout } = await run("git", ["log", "-1", "--format=%an", "--", path], { cwd: vaultDir });
+    const { stdout } = await run("git", ["log", "-1", "--format=%an", "--", path], { windowsHide: true, cwd: vaultDir });
     return stdout.trim() || undefined;
   } catch {
     return undefined;

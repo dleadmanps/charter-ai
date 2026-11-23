@@ -12,9 +12,10 @@
   ],
   "scripts": {
     "build": "npm run build -w @charter/core && npm run build -w @charter/mcp",
-    "test": "npm run build && npm test -w @charter/core",
+    "test": "npm run build && npm test -w @charter/core && npm test -w @charter/mcp",
     "mcp": "node packages/mcp/dist/cli.js mcp",
-    "desktop": "npm run dev -w @charter/desktop"
+    "desktop": "npm run dev -w @charter/desktop",
+    "package": "node scripts/package.mjs"
   },
   "engines": {
     "node": ">=22"

@@ -1,6 +1,6 @@
 {
   "$schema": "../../../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "charter",
+  "productName": "Charter",
   "version": "0.1.0",
   "identifier": "dev.charter.app",
   "build": {
@@ -35,6 +35,14 @@
     ],
     "android": {
       "debugApplicationIdSuffix": ".debug"
+    },
+    "shortDescription": "PRD/BRD scope gate for AI-built software",
+    "category": "DeveloperTool",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
-  }
+  },
+  "mainBinaryName": "charter"
 }

@@ -9,11 +9,32 @@ use std::process::Command;
 
 const VAULT_DIR: &str = ".charter";
 const VAULT_BRANCH: &str = "charter";
-const VAULT_GITATTRIBUTES: &str =
-  "# Concurrent appends from different devices keep both lines.\ntrace.jsonl merge=union\n";
+const EOL_RULE: &str = "* text=auto eol=lf";
+const VAULT_GITATTRIBUTES: &str = "# Vault files stay LF on every platform, so Linux and Windows teammates don't see whole-file changes.\n\
+* text=auto eol=lf\n\
+# Concurrent appends from different devices keep both lines.\n\
+trace.jsonl merge=union\n";
+
+/// Older shared vaults predate the LF rule (REQ-026-5j2): add it on the next sync.
+fn ensure_line_endings(dir: &Path) -> Result<(), String> {
+  let path = dir.join(".gitattributes");
+  let current = fs::read_to_string(&path).unwrap_or_default();
+  if current.lines().any(|l| l.trim() == EOL_RULE) {
+    return Ok(());
+  }
+  fs::write(&path, format!("# Vault files stay LF on every platform.\n{EOL_RULE}\n{current}")).map_err(|e| e.to_string())
+}
 
 fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
-  let out = Command::new("git")
+  let mut cmd = Command::new("git");
+  // No console window flashing up for each git call on Windows (REQ-026-5j2).
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+  }
+  let out = cmd
     .args(args)
     .current_dir(cwd)
     // Never block on a credential prompt the user cannot see.
@@ -71,6 +92,7 @@ pub fn sync_vault(dir: String) -> Result<SyncResult, String> {
   if !is_shared(&dir) {
     return Ok(SyncResult { received: false, pushed: false });
   }
+  ensure_line_endings(&dir)?;
   git(&dir, &["add", "-A"])?;
   if !git(&dir, &["status", "--porcelain"])?.is_empty() {
     let msg = format!("Charter: update by {}", identity(&dir));

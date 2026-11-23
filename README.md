@@ -100,6 +100,26 @@ developer's AI ── proposes CR ──▶ charter branch ◀── approves in
 
 Approval permissions (for example, only the analyst can approve) are not enforced yet. Use your git host's branch protection if you need that.
 
+## Install
+
+Charter runs on **Linux and Windows** (Windows 10 and 11, x64): the desktop app, the MCP server, the `charter` CLI and team sync. macOS isn't supported.
+
+`npm run package` builds the desktop app's installers for the machine it runs on into `dist/installers/`:
+
+| Platform | Installer | Install | Remove |
+|---|---|---|---|
+| Arch / Omarchy | `charter-<version>-x86_64.pkg.tar.zst` | `sudo pacman -U <file>` | `sudo pacman -R charter` |
+| Any Linux | `Charter-<version>.AppImage` | make it executable and run it | delete the file |
+| Debian / Ubuntu | `Charter_<version>_amd64.deb` | `sudo apt install ./<file>` | `sudo apt remove charter` |
+| Fedora | `Charter-<version>-1.x86_64.rpm` | `sudo dnf install <file>` | `sudo dnf remove charter` |
+| Windows | `Charter-<version>-setup.exe` | run it (installs for the current user, adds Charter to the Start menu) | *Settings › Apps* |
+
+`npm run package -- arch deb` builds only some of the Linux ones. The Arch package needs Arch (`makepkg`); the Windows installer is built on Windows. Pushing a version tag (`git tag v0.1.0 && git push --tags`) builds all of them on GitHub Actions and attaches them to a draft release. The version comes from `apps/desktop/src-tauri/tauri.conf.json`.
+
+The installers contain the desktop app. The MCP server and CLI run from this repo with Node 22+.
+
+On Windows, team sync needs [Git for Windows](https://git-scm.com/download/win). Shared vaults keep their files LF in git (`* text=auto eol=lf`), so Linux and Windows teammates don't see whole-file changes; vaults shared before this get the rule on their next sync. The commands Charter gives agents (`waitCommand`, `watchCommand`) are quoted for PowerShell on Windows.
+
 ## Development
 
 Requirements: Node 22+. The desktop shell also needs Rust (`rustup`) and the Tauri system dependencies.

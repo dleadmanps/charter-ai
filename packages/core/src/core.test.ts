@@ -172,6 +172,7 @@ test("shared vault: share, join, propose on one side, approve on the other", asy
   assert.ok(pushed && isShared(devVault));
   assert.equal(await readFile(join(dev, "app.js"), "utf8"), "uncommitted work");
   assert.match(await readFile(join(dev, ".gitignore"), "utf8"), /^\.charter\/$/m);
+  assert.match(await readFile(join(devVault, ".gitattributes"), "utf8"), /^\* text=auto eol=lf$/m);
 
   const baVault = await joinVault(remote, join(root, "ba"));
   g(baVault, "config", "user.name", "Bea");
@@ -181,6 +182,11 @@ test("shared vault: share, join, propose on one side, approve on the other", asy
   assert.match(cr.id, /^CR-001-[a-z0-9]{3}$/);
   await syncVault(devVault);
   assert.equal((await syncVault(baVault)).received, true);
+  // A vault shared before the LF rule gets it on its next sync.
+  await writeFile(join(baVault, ".gitattributes"), "trace.jsonl merge=union\n");
+  await syncVault(baVault);
+  assert.match(await readFile(join(baVault, ".gitattributes"), "utf8"), /^\* text=auto eol=lf$/m);
+  assert.match(await readFile(join(baVault, ".gitattributes"), "utf8"), /^trace\.jsonl merge=union$/m);
 
   const baCr = (await loadVault(baVault)).changes.find((c) => c.data.id === cr.id)!;
   await writeFile(baCr.path, (await readFile(baCr.path, "utf8")).replace("status: proposed", "status: approved"));

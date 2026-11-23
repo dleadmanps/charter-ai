@@ -12,7 +12,7 @@ const run = promisify(execFile);
 export const VAULT_BRANCH = "charter";
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await run("git", args, { cwd, maxBuffer: 16 * 1024 * 1024 });
+  const { stdout } = await run("git", args, { windowsHide: true, cwd, maxBuffer: 16 * 1024 * 1024 });
   return stdout.trim();
 }
 
@@ -55,6 +55,7 @@ export interface SyncResult {
  */
 export async function syncVault(vaultDir: string, who?: string): Promise<SyncResult> {
   if (!isShared(vaultDir)) return { received: false, pushed: false };
+  await ensureLineEndings(vaultDir);
   await git(vaultDir, "add", "-A");
   const dirty = (await git(vaultDir, "status", "--porcelain")) !== "";
   if (dirty) {
@@ -80,7 +81,19 @@ export async function syncVault(vaultDir: string, who?: string): Promise<SyncRes
   return { received: incoming > 0 && before !== after, pushed: outgoing > 0 };
 }
 
-const VAULT_GITATTRIBUTES = "# Concurrent appends from different devices keep both lines.\ntrace.jsonl merge=union\n";
+const EOL_RULE = "* text=auto eol=lf";
+const VAULT_GITATTRIBUTES =
+  "# Vault files stay LF on every platform, so Linux and Windows teammates don't see whole-file changes.\n" +
+  `${EOL_RULE}\n` +
+  "# Concurrent appends from different devices keep both lines.\ntrace.jsonl merge=union\n";
+
+/** Older shared vaults predate the LF rule (REQ-026-5j2): add it on the next sync. */
+async function ensureLineEndings(vaultDir: string) {
+  const path = join(vaultDir, ".gitattributes");
+  const current = existsSync(path) ? await readFile(path, "utf8") : "";
+  if (current.split(/\r?\n/).some((l) => l.trim() === EOL_RULE)) return;
+  await writeFile(path, `# Vault files stay LF on every platform.\n${EOL_RULE}\n${current}`);
+}
 
 /**
  * Move a project's vault onto its own `charter` branch, checked out at `.charter/`

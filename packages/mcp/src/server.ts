@@ -26,6 +26,15 @@ import {
 
 const CLI_PATH = fileURLToPath(new URL("./cli.js", import.meta.url));
 
+/**
+ * Quote a path for the shell the agent runs commands in (REQ-026-5j2): PowerShell on
+ * Windows ('' escapes a quote), POSIX shells elsewhere ('\'' does). Single quotes keep
+ * spaces and backslashes literal in both.
+ */
+export function quote(s: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? `'${s.replace(/'/g, "''")}'` : `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
 /** Poll hook that pulls a shared vault at most every `everyMs`, so remote decisions arrive. */
 export function pullEvery(vaultDir: string, everyMs = 5000): (() => Promise<void>) | undefined {
   if (!isShared(vaultDir)) return undefined;
@@ -40,7 +49,6 @@ export function pullEvery(vaultDir: string, everyMs = 5000): (() => Promise<void
 
 /** Shell command that exits when requirements change during a work session (for background tasks). */
 export function watchCommand(vaultDir: string, sessionId: string): string {
-  const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
   return `node ${quote(CLI_PATH)} watch ${sessionId} --vault ${quote(dirname(vaultDir))}`;
 }
 
@@ -51,7 +59,6 @@ const SOFT_STOP =
 
 /** Shell command that blocks until a change request is decided (for background tasks). */
 export function waitCommand(vaultDir: string, id: string): string {
-  const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
   return `node ${quote(CLI_PATH)} wait ${id} --vault ${quote(dirname(vaultDir))}`;
 }
 
