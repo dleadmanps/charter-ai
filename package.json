@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "Local-first PRD/BRD vault with an MCP layer that keeps AI-built software inside its approved scope.",
-  "license": "UNLICENSED",
+  "license": "CC-BY-NC-SA-4.0",
   "type": "module",
   "workspaces": [
     "packages/core",

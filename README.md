@@ -178,3 +178,24 @@ packages/core   vault parsing, scope checks, change requests, trace
 packages/mcp    MCP server + `charter` CLI
 apps/desktop    Tauri + React desktop app
 ```
+
+## License
+
+Copyright © 2026 dleadmanps.
+
+Charter is free for **non-commercial** use under the [Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License](LICENSE) (CC BY-NC-SA 4.0). You may:
+
+- use it and modify it;
+- share it, as is or modified, **free of charge**, with credit to the author, under this same license.
+
+You may not sell it, or use it primarily for commercial advantage, whether modified or not.
+
+**Commercial use:** commercial licenses are available from the author. Open an issue on this repository to ask.
+
+**Donations:** if Charter is useful to you, donations are welcome: _link coming soon_.
+
+Charter is source-available, not "open source" by the OSI definition, because commercial use is not allowed.
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: by contributing, you allow the author to include your work in commercial versions of Charter as well as the free one.
