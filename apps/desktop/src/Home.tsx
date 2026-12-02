@@ -83,7 +83,7 @@ export function Home(props: {
     <div className="home">
       <h1 className="home-title">
         <img src={appIcon} alt="" width={56} height={56} />
-        Charter
+        Charter AI
       </h1>
       <div className="row home-actions">
         <button type="button" className="primary" onClick={props.onNew}>

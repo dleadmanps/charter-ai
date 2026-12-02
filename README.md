@@ -191,7 +191,7 @@ Charter is free and open source under the [GNU General Public License v3.0](LICE
 
 **Commercial licenses:** to build Charter into a product without releasing your source under the GPLv3, commercial licenses are available from the author. Open an issue on this repository to ask.
 
-**Donations:** if Charter is useful to you, donations are welcome: _link coming soon_.
+**Donations:** if Charter is useful to you, donations are welcome: [donate with Stripe](https://buy.stripe.com/6oUcN5dLo29p8WF3PRa7C01).
 
 ## Contributing
 

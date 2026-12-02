@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Charter",
+        "title": "Charter AI",
         "width": 800,
         "height": 600,
         "resizable": true,

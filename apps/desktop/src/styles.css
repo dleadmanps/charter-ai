@@ -116,6 +116,14 @@ select {
   font-size: 32px;
 }
 
+/* The app-name heading: bold, uniform geometric sans, bundled (REQ-046-45i). */
+.welcome h1,
+.home-title {
+  font-family: "Outfit", system-ui, sans-serif;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
 .create {
   display: flex;
   flex-direction: column;
@@ -214,8 +222,44 @@ select {
 .list {
   background: var(--panel);
   border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The list scrolls; the links below it stay pinned to the bottom (REQ-043-4ft). */
+.list-scroll {
+  flex: 1;
+  min-height: 0;
   padding: 12px 10px;
   overflow-y: auto;
+}
+
+.pane-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+}
+
+.pane-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+}
+
+.pane-logo:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.pane-links .donate {
+  margin-left: auto;
 }
 
 .list h2 {
@@ -654,7 +698,6 @@ input.short {
   gap: 14px;
   margin: 0 0 8px;
   font-size: 44px;
-  letter-spacing: -0.5px;
 }
 
 .home-title img {

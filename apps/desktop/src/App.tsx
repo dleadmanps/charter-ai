@@ -15,6 +15,7 @@ import {
 } from "./Intake";
 import { Editor } from "./Editor";
 import { RequestView } from "./RequestView";
+import { PaneLinks } from "./PaneLinks";
 import { ChangeGrid, openChanges } from "./ChangeGrid";
 import {
   approveChange,
@@ -207,7 +208,7 @@ export function App() {
 
   const waiting = vault?.docs.filter((d) => d.kind === "change" && d.data.status === "proposed") ?? [];
   useEffect(() => {
-    document.title = waiting.length ? `Charter (${waiting.length} waiting)` : "Charter";
+    document.title = waiting.length ? `Charter AI (${waiting.length} waiting)` : "Charter AI";
   }, [waiting.length]);
 
   useEffect(() => {
@@ -418,7 +419,7 @@ export function App() {
   if (vault && missing) {
     return (
       <div className="welcome">
-        <h1>Charter</h1>
+        <h1>Charter AI</h1>
         <CreateVault
           project={missing}
           onCreate={(name, storage) => createProject(missing, name, storage)}
@@ -448,7 +449,7 @@ export function App() {
     const folder = missing ?? "";
     return (
       <div className="welcome">
-        <h1>Charter</h1>
+        <h1>Charter AI</h1>
         <CreateVault
           project={folder}
           onCreate={(name, storage) => createProject(folder, name, storage)}
@@ -568,40 +569,43 @@ export function App() {
       <div className={`body ${isList ? "with-list" : ""}`}>
         {isList && (
           <aside className="list">
-            {tab === "intake" && (
-              <IntakeList
-                vault={vault}
-                selected={selected}
-                onSelect={(rel) => void go(rel)}
-                classifying={classifying}
-                onClassify={() => void classify()}
-              />
-            )}
-            {tab === "bugs" && (
-              <BugList
-                vault={vault}
-                selected={selected}
-                onSelect={(rel) => void go(rel)}
-                onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
-                onAdd={() => run(async () => (await createItem(vault, "bug")).rel)}
-              />
-            )}
-            {tab === "requirement" && (
-              <RequirementList
-                key={vault.project}
-                vault={vault}
-                selected={selected}
-                onSelect={(rel) => void go(rel)}
-                onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
-                onAdd={() => run(async () => (await createItem(vault, "requirement")).rel)}
-                onAddExclusion={() => run(async () => (await createItem(vault, "exclusion")).rel)}
-                renaming={renaming}
-                onRename={(rel, title) => {
-                  setRenaming(null);
-                  if (title.trim()) update(rel, { data: { title: title.trim() } }, true);
-                }}
-              />
-            )}
+            <div className="list-scroll">
+              {tab === "intake" && (
+                <IntakeList
+                  vault={vault}
+                  selected={selected}
+                  onSelect={(rel) => void go(rel)}
+                  classifying={classifying}
+                  onClassify={() => void classify()}
+                />
+              )}
+              {tab === "bugs" && (
+                <BugList
+                  vault={vault}
+                  selected={selected}
+                  onSelect={(rel) => void go(rel)}
+                  onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
+                  onAdd={() => run(async () => (await createItem(vault, "bug")).rel)}
+                />
+              )}
+              {tab === "requirement" && (
+                <RequirementList
+                  key={vault.project}
+                  vault={vault}
+                  selected={selected}
+                  onSelect={(rel) => void go(rel)}
+                  onMenu={(d, x, y) => setMenu({ doc: d, x, y })}
+                  onAdd={() => run(async () => (await createItem(vault, "requirement")).rel)}
+                  onAddExclusion={() => run(async () => (await createItem(vault, "exclusion")).rel)}
+                  renaming={renaming}
+                  onRename={(rel, title) => {
+                    setRenaming(null);
+                    if (title.trim()) update(rel, { data: { title: title.trim() } }, true);
+                  }}
+                />
+              )}
+            </div>
+            <PaneLinks />
           </aside>
         )}
 

@@ -89,6 +89,38 @@ fn connected_agents(dir: String) -> Vec<String> {
     .collect()
 }
 
+/// A link the app may open in the browser: https only, no spaces or control characters.
+fn safe_link(url: &str) -> bool {
+  url.starts_with("https://") && url.len() > 8 && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"')
+}
+
+/// Open a link in the system's default browser, not inside the app (REQ-043-4ft, REQ-044-b3f).
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+  use std::process::{Command, Stdio};
+  if !safe_link(&url) {
+    return Err(format!("Not an https link: {url}"));
+  }
+  let mut cmd = if cfg!(windows) {
+    // rundll32 takes the URL as one argument, so `&` in it isn't read as a shell operator (as `cmd /C start` would).
+    let mut c = Command::new("rundll32");
+    c.args(["url.dll,FileProtocolHandler", &url]);
+    c
+  } else if cfg!(target_os = "macos") {
+    let mut c = Command::new("open");
+    c.arg(&url);
+    c
+  } else {
+    let mut c = Command::new("xdg-open");
+    c.arg(&url);
+    c
+  };
+  cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+    .spawn()
+    .map(|_| ())
+    .map_err(|e| format!("Could not open a browser: {e}"))
+}
+
 /// Try to open a terminal window in the project folder so the user can start their AI agent
 /// there (REQ-033-jxy). Tries the platform's terminals in turn; errors if none could be started.
 #[tauri::command]
@@ -196,6 +228,7 @@ pub fn run() {
       open_vault,
       connected_agents,
       open_terminal,
+      open_link,
       write_vault_file,
       remove_vault_file,
       intake::classify_intake,
@@ -233,6 +266,15 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn only_plain_https_links_open() {
+    assert!(safe_link("https://github.com/dleadmanps"));
+    assert!(safe_link("https://buy.stripe.com/abc?x=1&y=2"));
+    for bad in ["http://example.com", "file:///etc/passwd", "https://", "https://a b", "https://a\"b", "javascript:alert(1)", "--help"] {
+      assert!(!safe_link(bad), "{bad}");
+    }
+  }
 
   #[test]
   fn safe_path_rejects_escapes_and_bad_types() {
