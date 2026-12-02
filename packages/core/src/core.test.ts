@@ -6,17 +6,26 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
+  catchUpBody,
+  catchUpGroups,
+  parseFreeBuildLog,
+  recordFreeBuild,
   checkChange,
   connectedAgents,
   startPresence,
   classifyIntake,
   openBugs,
-  readIntakeConfig,
+  addIntake,
+  intakeId,
   resolveBug,
   waitingIntake,
   connectAi,
-  publishVault,
   setupProject,
+  setVaultStorage,
+  vaultStorage,
+  vaultInHistory,
+  removeVaultFromHistory,
+  VAULT_IGNORE_COMMENT,
   findVault,
   initVault,
   acknowledgeChanges,
@@ -27,16 +36,14 @@ import {
   sessionChanges,
   startWork,
   textChange,
-  isShared,
-  joinVault,
+  convertWorktreeVault,
+  isWorktreeVault,
   linkWork,
   loadVault,
   nextId,
   proposeChange,
   renderFrontmatter,
-  shareVault,
   topicPath,
-  syncVault,
   waitForDecision,
 } from "./index.js";
 
@@ -115,9 +122,27 @@ test("proposeChange writes sequential proposed CRs", async () => {
   const vault = await loadVault((await fixture()).dir);
   const a = await proposeChange(vault, { topic: "TOP-001", title: "Pomodoro timer", rationale: "User asked.", requestedBy: "assistant" });
   const b = await proposeChange(vault, { topic: "TOP-001", title: "Dark mode", rationale: "Nice.", requestedBy: "assistant" });
-  assert.deepEqual([a.id, b.id], ["CR-001", "CR-002"]);
+  assert.match(a.id, /^CR-001-[a-z0-9]{3}$/);
+  assert.match(b.id, /^CR-002-[a-z0-9]{3}$/);
   const reloaded = await loadVault(vault.dir);
   assert.equal(reloaded.changes[0].data.status, "proposed");
+});
+
+test("proposeChange stores a summary, features and clarifying questions", async () => {
+  const vault = await loadVault((await fixture()).dir);
+  const cr = await proposeChange(vault, {
+    topic: "TOP-001",
+    title: "Export",
+    rationale: "Long text.",
+    requestedBy: "a",
+    summary: " Export tasks to files. ",
+    features: [{ title: "CSV", detail: "Comma separated" }, { title: "JSON", detail: " " }],
+    questions: ["Which columns?", " "],
+  });
+  const data = (await loadVault(vault.dir)).changes.find((c) => c.data.id === cr.id)!.data;
+  assert.equal(data.summary, "Export tasks to files.");
+  assert.deepEqual(data.features, [{ title: "CSV", detail: "Comma separated" }, { title: "JSON" }]);
+  assert.deepEqual(data.clarifying_questions, [{ question: "Which columns?" }]);
 });
 
 test("linkWork rejects unknown ids and appends trace lines", async () => {
@@ -162,49 +187,42 @@ test("nextId numbers past suffixed ids and can add a suffix", () => {
   assert.equal(nextId("CR", ids, "abc"), "CR-005-abc");
 });
 
-test("shared vault: share, join, propose on one side, approve on the other", async () => {
-  const root = await mkdtemp(join(tmpdir(), "charter-share-"));
+test("a vault on the old 'charter' worktree becomes an ordinary folder on the code branch", async () => {
+  const root = await mkdtemp(join(tmpdir(), "charter-convert-"));
   const g = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-  const remote = join(root, "remote.git");
   const dev = join(root, "dev");
-  g(root, "init", "-q", "--bare", remote);
   g(root, "init", "-q", "-b", "main", dev);
   g(dev, "config", "user.name", "Dana");
   g(dev, "config", "user.email", "d@x");
-  await initVault(dev, "Shop");
   await writeFile(join(dev, "app.js"), "1");
+  await writeFile(join(dev, ".gitignore"), "node_modules/\n# Charter vault lives on the 'charter' branch\n.charter/\n");
   g(dev, "add", "-A");
   g(dev, "commit", "-qm", "init");
-  g(dev, "remote", "add", "origin", remote);
+  // The old layout: an orphan 'charter' branch checked out at .charter/.
+  g(dev, "worktree", "add", "-q", "--orphan", "-b", "charter", ".charter");
+  await initVault(dev, "Shop");
+  await writeFile(join(dev, ".charter", ".gitattributes"), "* text=auto eol=lf\n");
+  g(join(dev, ".charter"), "add", "-A");
+  g(join(dev, ".charter"), "commit", "-qm", "vault");
+  await writeFile(join(dev, ".charter", "prd.md"), "uncommitted vault edit");
   await writeFile(join(dev, "app.js"), "uncommitted work");
+  assert.ok(isWorktreeVault(join(dev, ".charter")));
 
-  const { pushed } = await shareVault(dev);
-  const devVault = join(dev, ".charter");
-  assert.ok(pushed && isShared(devVault));
+  const steps = await convertWorktreeVault(dev);
+  assert.equal(steps.length, 3);
+  const vault = join(dev, ".charter");
+  assert.ok(!isWorktreeVault(vault) && !existsSync(join(vault, ".git")));
+  assert.ok(!existsSync(join(vault, ".gitattributes")));
+  assert.equal(await readFile(join(vault, "prd.md"), "utf8"), "uncommitted vault edit");
   assert.equal(await readFile(join(dev, "app.js"), "utf8"), "uncommitted work");
-  assert.match(await readFile(join(dev, ".gitignore"), "utf8"), /^\.charter\/$/m);
-  assert.match(await readFile(join(devVault, ".gitattributes"), "utf8"), /^\* text=auto eol=lf$/m);
-
-  const baVault = await joinVault(remote, join(root, "ba"));
-  g(baVault, "config", "user.name", "Bea");
-  g(baVault, "config", "user.email", "b@x");
-
-  const cr = await proposeChange(await loadVault(devVault), { newTopic: { title: "Checkout", description: "Paying for orders." }, title: "Gift cards", rationale: "Wanted.", requestedBy: "Dana's assistant" });
+  assert.equal(await readFile(join(dev, ".gitignore"), "utf8"), "node_modules/\n");
+  assert.match(g(dev, "diff", "--cached", "--name-only"), /^\.charter\/charter\.yaml$/m);
+  assert.equal(g(dev, "worktree", "list").split("\n").length, 1);
+  assert.ok(g(dev, "branch", "--list", "charter"), "the old branch is kept");
+  assert.deepEqual(await convertWorktreeVault(dev), [], "converts once");
+  // Proposals still work, and their ids keep a random suffix.
+  const cr = await proposeChange(await loadVault(vault), { newTopic: { title: "Checkout", description: "Paying for orders." }, title: "Gift cards", rationale: "Wanted.", requestedBy: "Dana's assistant" });
   assert.match(cr.id, /^CR-001-[a-z0-9]{3}$/);
-  await syncVault(devVault);
-  assert.equal((await syncVault(baVault)).received, true);
-  // A vault shared before the LF rule gets it on its next sync.
-  await writeFile(join(baVault, ".gitattributes"), "trace.jsonl merge=union\n");
-  await syncVault(baVault);
-  assert.match(await readFile(join(baVault, ".gitattributes"), "utf8"), /^\* text=auto eol=lf$/m);
-  assert.match(await readFile(join(baVault, ".gitattributes"), "utf8"), /^trace\.jsonl merge=union$/m);
-
-  const baCr = (await loadVault(baVault)).changes.find((c) => c.data.id === cr.id)!;
-  await writeFile(baCr.path, (await readFile(baCr.path, "utf8")).replace("status: proposed", "status: approved"));
-  await syncVault(baVault);
-
-  const decision = await waitForDecision(devVault, cr.id, { pollMs: 10, timeoutMs: 5000, beforePoll: async () => void (await syncVault(devVault)) });
-  assert.equal(decision.status, "approved");
 });
 
 test("clarifying question: wait wakes with it, answer revises the request, review continues", async () => {
@@ -261,7 +279,7 @@ test("concurrent proposals get distinct ids", async () => {
     loadVault(dir).then((v) => proposeChange(v, { topic: "TOP-001", title: "Two", rationale: "Second.", requestedBy: "a" })),
   ]);
   assert.notEqual(a.id, b.id);
-  assert.deepEqual([a.id, b.id].sort(), ["CR-001", "CR-002"]);
+  assert.deepEqual([a.id, b.id].map((id) => id.slice(0, 6)).sort(), ["CR-001", "CR-002"]);
 });
 
 test("sub-topics: one level deep, proposals can target or create them", async () => {
@@ -383,41 +401,29 @@ async function withGlobalGit<T>(config: string, fn: () => Promise<T>): Promise<T
 const IDENTITY = "[user]\n\tname = Dana\n\temail = d@x\n[init]\n\tdefaultBranch = main\n";
 const gitOut = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
-test("setup: a new empty folder gets git, the vault branch, the AI connection and first commits", async () => {
+test("setup: a new empty folder gets git, the vault, the AI connection and a first commit, with no branches or pushes", async () => {
   const project = join(await mkdtemp(join(tmpdir(), "charter-setup-")), "my app");
   await mkdir(project);
-  const remote = join(dirname(project), "remote.git");
   await withGlobalGit(IDENTITY, async () => {
-    const result = await setupProject(project, { name: "My App", cliPath: "/opt/charter/cli.js" });
+    const result = await setupProject(project, { name: "My App", cliPath: "/opt/charter/cli.js", storage: "repo" });
     assert.equal(result.aiConnected, true);
-    assert.deepEqual(result.steps.slice(0, 3), [
-      "Created a git repository (branch main)",
-      "Created the Charter vault",
-      "Put the vault on its own branch 'charter', ignored by the code branches",
-    ]);
-    assert.match(result.steps.join("\n"), /No remote yet/);
-    assert.ok(isShared(join(project, ".charter")));
-    assert.equal(gitOut(project, "branch", "--show-current"), "main");
-    assert.deepEqual(gitOut(project, "ls-files").split("\n").sort(), [".gitignore", ".mcp.json", "CLAUDE.md"]);
+    assert.deepEqual(result.steps.slice(0, 2), ["Created a git repository (branch main)", "Created the Charter vault"]);
+    assert.ok(!existsSync(join(project, ".charter", ".git")));
+    assert.ok(!existsSync(join(project, ".gitignore")), "the vault isn't ignored");
+    assert.equal(gitOut(project, "branch", "--format=%(refname:short)"), "main");
+    const files = gitOut(project, "ls-files").split("\n");
+    for (const f of [".charter/charter.yaml", ".charter/prd.md", ".charter/.gitignore", ".mcp.json", "CLAUDE.md"]) assert.ok(files.includes(f), f);
     assert.equal(gitOut(project, "status", "--porcelain"), "");
     const mcp = JSON.parse(await readFile(join(project, ".mcp.json"), "utf8"));
     assert.deepEqual(mcp.mcpServers.charter, { command: "node", args: ["/opt/charter/cli.js", "mcp"] });
     assert.match(await readFile(join(project, "CLAUDE.md"), "utf8"), /^## Charter scope gate$/m);
-    assert.match(gitOut(join(project, ".charter"), "log", "--format=%s"), /Charter: start shared vault/);
 
     // Running it again changes nothing.
     assert.deepEqual((await setupProject(project, { name: "My App", cliPath: "/opt/charter/cli.js" })).steps, []);
-
-    // Share publishes once a remote exists.
-    await assert.rejects(publishVault(join(project, ".charter")), /Add a remote first/);
-    gitOut(dirname(project), "init", "-q", "--bare", remote);
-    gitOut(project, "remote", "add", "origin", remote);
-    assert.match(await publishVault(join(project, ".charter")), /Pushed 'charter' to origin/);
-    assert.ok(gitOut(remote, "branch", "--list", "charter"));
   });
 });
 
-test("setup: an existing repo keeps its code, its other MCP servers and its CLAUDE.md", async () => {
+test("setup: an existing repo keeps its code, its other MCP servers and its CLAUDE.md, and nothing is pushed", async () => {
   const project = await mkdtemp(join(tmpdir(), "charter-setup-"));
   const remote = `${project}-remote.git`;
   await withGlobalGit(IDENTITY, async () => {
@@ -433,7 +439,6 @@ test("setup: an existing repo keeps its code, its other MCP servers and its CLAU
 
     const { steps } = await setupProject(project, { name: "App", cliPath: "/c/cli.js" });
     assert.ok(!steps.includes("Created a git repository (branch main)"));
-    assert.ok(steps.includes("Pushed 'charter' to origin, so teammates can join"));
     assert.ok(!steps.some((s) => s.startsWith("First commit")), "no commit on a branch that has history");
     assert.equal(await readFile(join(project, "app.js"), "utf8"), "uncommitted work");
     const mcp = JSON.parse(await readFile(join(project, ".mcp.json"), "utf8"));
@@ -441,6 +446,8 @@ test("setup: an existing repo keeps its code, its other MCP servers and its CLAU
     const claude = await readFile(join(project, "CLAUDE.md"), "utf8");
     assert.match(claude, /^# My app\n\nUse tabs\.\n\n## Charter scope gate$/m);
     assert.equal(gitOut(project, "log", "--format=%s"), "code");
+    assert.equal(gitOut(project, "branch", "--format=%(refname:short)"), "main");
+    assert.equal(gitOut(remote, "branch"), "", "nothing pushed");
   });
 });
 
@@ -456,11 +463,81 @@ test("setup: without a git name and email it stops before creating anything", as
 test("setup: without Charter's location the AI connection is left for later", async () => {
   const project = await mkdtemp(join(tmpdir(), "charter-setup-"));
   await withGlobalGit(IDENTITY, async () => {
-    const result = await setupProject(project, { name: "X" });
+    const result = await setupProject(project, { name: "X", storage: "repo" });
     assert.equal(result.aiConnected, false);
     assert.ok(!existsSync(join(project, ".mcp.json")));
-    assert.deepEqual(gitOut(project, "ls-files").split("\n"), [".gitignore"]);
+    assert.ok(gitOut(project, "ls-files").split("\n").every((f) => f.startsWith(".charter/")));
     assert.deepEqual(await connectAi(project, "/c/cli.js"), ["Added the Charter MCP server to .mcp.json", "Added Charter's rules to CLAUDE.md"]);
+  });
+});
+
+test("storage: a new project keeps the vault local by default, ignored and never committed (REQ-042-3ly)", async () => {
+  const project = await mkdtemp(join(tmpdir(), "charter-local-"));
+  await withGlobalGit(IDENTITY, async () => {
+    const result = await setupProject(project, { name: "Open", cliPath: "/c/cli.js" });
+    assert.ok(result.steps.includes("The vault is kept on this computer only"));
+    assert.equal(await vaultStorage(project), "local");
+    assert.match(await readFile(join(project, ".gitignore"), "utf8"), /^\.charter\/$/m);
+    const files = gitOut(project, "ls-files").split("\n");
+    assert.deepEqual(files, [".gitignore", ".mcp.json", "CLAUDE.md"]);
+    assert.equal(gitOut(project, "status", "--porcelain"), "");
+    assert.equal(await vaultInHistory(project), false);
+  });
+});
+
+test("storage: switching between Push with the code and Keep local stages it and keeps the files", async () => {
+  const project = await mkdtemp(join(tmpdir(), "charter-switch-"));
+  await withGlobalGit(IDENTITY, async () => {
+    await setupProject(project, { name: "S", storage: "repo" });
+    await writeFile(join(project, ".gitignore"), "node_modules/\n");
+    gitOut(project, "add", "-A");
+    gitOut(project, "commit", "-qm", "ignore");
+    assert.equal(await vaultStorage(project), "repo");
+    // A vault file staged, then edited again: its staged copy matches neither HEAD nor the file.
+    await writeFile(join(project, ".charter", "prd.md"), "# staged\n");
+    gitOut(project, "add", ".charter/prd.md");
+    await writeFile(join(project, ".charter", "prd.md"), "# on disk\n");
+
+    const toLocal = await setVaultStorage(project, "local");
+    assert.equal(toLocal.length, 3);
+    assert.equal(await readFile(join(project, ".gitignore"), "utf8"), `node_modules/\n${VAULT_IGNORE_COMMENT}\n.charter/\n`);
+    assert.equal(gitOut(project, "ls-files", "--", ".charter"), "");
+    assert.equal(await readFile(join(project, ".charter", "prd.md"), "utf8"), "# on disk\n", "files stay on disk");
+    assert.deepEqual(await setVaultStorage(project, "local"), [], "nothing to do twice");
+
+    const toRepo = await setVaultStorage(project, "repo");
+    assert.ok(toRepo.includes("Removed .charter/ from .gitignore"));
+    assert.equal(await readFile(join(project, ".gitignore"), "utf8"), "node_modules/\n");
+    assert.ok(gitOut(project, "ls-files", "--", ".charter").includes(".charter/charter.yaml"));
+    assert.equal(gitOut(project, "log", "-1", "--format=%s"), "ignore", "never commits");
+  });
+});
+
+test("storage: removing the vault from history rewrites every commit and keeps the files on disk", async () => {
+  const project = await mkdtemp(join(tmpdir(), "charter-history-"));
+  await withGlobalGit(IDENTITY, async () => {
+    await setupProject(project, { name: "H", storage: "repo" });
+    await writeFile(join(project, "app.js"), "1");
+    await writeFile(join(project, ".charter", "prd.md"), "# Secret plan\n");
+    gitOut(project, "add", "-A");
+    gitOut(project, "commit", "-qm", "code and plan");
+    gitOut(project, "tag", "v1");
+    await setVaultStorage(project, "local");
+
+    // The staged .gitignore change must be committed first.
+    await assert.rejects(removeVaultFromHistory(project), /Commit or stash/);
+    gitOut(project, "commit", "-qm", "keep the vault local", "--", ".gitignore");
+    await writeFile(join(project, ".charter", "prd.md"), "# Newer plan, never committed\n");
+
+    const steps = await removeVaultFromHistory(project);
+    assert.match(steps[0], /^Removed \.charter\/ from every commit/);
+    assert.equal(await vaultInHistory(project), false);
+    assert.equal(gitOut(project, "log", "--all", "--format=%H", "--", ".charter"), "");
+    assert.equal(gitOut(project, "for-each-ref", "refs/original/"), "");
+    assert.equal(gitOut(project, "show", "v1:app.js"), "1");
+    assert.equal(await readFile(join(project, ".charter", "prd.md"), "utf8"), "# Newer plan, never committed\n");
+    assert.equal(gitOut(project, "status", "--porcelain"), "");
+    assert.deepEqual(await removeVaultFromHistory(project), []);
   });
 });
 
@@ -496,7 +573,8 @@ test("intake: classified emails become change requests, bugs or no action, once"
   await assert.rejects(classifyIntake(vault, "INT-bbb", { ...bug, requirement: "REQ-002", quote: "Tasks can carry tags." }, "x"), /not an approved requirement/);
   await assert.rejects(classifyIntake(vault, "INT-bbb", { ...bug, requirement: "REQ-001", quote: "tasks can fly" }, "x"), /copied exactly/);
   const b = await classifyIntake(vault, "INT-bbb", { ...bug, requirement: "REQ-001", quote: "Users can create a task with a title and mark it complete." }, "x");
-  assert.match(b.result!, /^BUG-001$/);
+  assert.match(b.result!, /^BUG-001-[a-z0-9]{3}$/);
+  const bugId = b.result!;
 
   await classifyIntake(vault, "INT-ccc", { kind: "no_action", reason: "A thank-you." }, "x");
   await assert.rejects(classifyIntake(vault, "INT-ccc", { kind: "no_action", reason: "again" }, "x"), /already classified/);
@@ -505,24 +583,60 @@ test("intake: classified emails become change requests, bugs or no action, once"
   assert.deepEqual(waitingIntake(vault), []);
   assert.deepEqual(vault.intake.map((i) => [i.data.id, i.data.status, i.data.result]), [
     ["INT-aaa", "change_request", cr.result],
-    ["INT-bbb", "bug", "BUG-001"],
+    ["INT-bbb", "bug", bugId],
     ["INT-ccc", "no_action", undefined],
   ]);
   assert.match(vault.intake[2].body, /No action: A thank-you\./);
 
-  assert.deepEqual(openBugs(vault).map((x) => x.data.id), ["BUG-001"]);
-  await resolveBug(vault, "BUG-001", { summary: "Saved the completed flag.", fixedBy: "Dana", commit: "abc123" });
+  assert.deepEqual(openBugs(vault).map((x) => x.data.id), [bugId]);
+  await resolveBug(vault, bugId, { summary: "Saved the completed flag.", fixedBy: "Dana", commit: "abc123" });
   vault = await loadVault(dir);
   assert.deepEqual(openBugs(vault), []);
   assert.equal(vault.bugs[0].data.fix_summary, "Saved the completed flag.");
-  await assert.rejects(resolveBug(vault, "BUG-001", { summary: "again", fixedBy: "Dana" }), /already fixed/);
+  await assert.rejects(resolveBug(vault, bugId, { summary: "again", fixedBy: "Dana" }), /already fixed/);
 });
 
-test("intake: the watch list is read from intake.yaml", async () => {
+test("intake: an agent adds emails once each, then they wait for classification", async () => {
   const { dir } = await fixture();
-  assert.deepEqual(await readIntakeConfig(dir), { watch: [] });
-  await writeFile(join(dir, "intake.yaml"), "watch:\n  - client@acme.test\n  - boss@acme.test\n");
-  assert.deepEqual(await readIntakeConfig(dir), { watch: ["client@acme.test", "boss@acme.test"] });
+  let vault = await loadVault(dir);
+  const email = { from: "client@acme.test", date: "Mon, 23 Nov 2026 09:00:00 +0000", subject: "Export please", body: "Can you add CSV export?\r\n", messageId: "<abc@acme.test>" };
+  const first = await addIntake(vault, email);
+  assert.deepEqual(first, { id: intakeId("<abc@acme.test>"), added: true, status: "waiting" });
+  assert.match(first.id, /^INT-[0-9a-f]{10}$/);
+  // Same Message-ID: not added again, even from a fresh read of the vault.
+  assert.equal((await addIntake(await loadVault(dir), { ...email, subject: "Re: Export please" })).added, false);
+
+  // Without a Message-ID: matched by sender, date and subject.
+  const plain = { from: "boss@acme.test", date: "2026-11-24T10:00:00Z", subject: "Thanks", body: "Great work." };
+  assert.equal((await addIntake(vault, plain)).added, true);
+  assert.equal((await addIntake(await loadVault(dir), plain)).added, false);
+  assert.equal((await addIntake(await loadVault(dir), { ...plain, subject: "Thanks again" })).added, true);
+
+  vault = await loadVault(dir);
+  const item = vault.intake.find((i) => i.data.id === first.id)!;
+  assert.deepEqual(item.data, { id: first.id, title: "Export please", from: "client@acme.test", date: "2026-11-23T09:00:00Z", message_id: "<abc@acme.test>", status: "waiting" });
+  assert.equal(item.body.trim(), "Can you add CSV export?");
+  assert.equal(waitingIntake(vault).length, 3);
+  await classifyIntake(vault, first.id, { kind: "no_action", reason: "Test." }, "x");
+  assert.equal((await addIntake(await loadVault(dir), email)).status, "no_action");
+});
+
+test("intake: an email asking for several features becomes one change request per feature", async () => {
+  const { dir } = await fixture();
+  const vault = await loadVault(dir);
+  const { id } = await addIntake(vault, { from: "c@x.test", date: "2026-12-01T10:00:00Z", subject: "Two asks", body: "Add CSV export and dark mode." });
+  const r = await classifyIntake(
+    vault,
+    id,
+    { kind: "change_request", title: "CSV export", rationale: "Export as CSV.", topic: "TOP-001", more: [{ title: "Dark mode", rationale: "A dark theme.", topic: "TOP-001" }] },
+    "x",
+  );
+  assert.equal(r.results?.length, 2);
+  assert.equal(r.result, r.results![0]);
+  const after = await loadVault(dir);
+  const crs = after.changes.filter((c) => c.data.intake === id).map((c) => c.data.title).sort();
+  assert.deepEqual(crs, ["CSV export", "Dark mode"]);
+  assert.deepEqual(after.intake.find((i) => i.data.id === id)!.data.results, r.results);
 });
 
 test("presence: a running agent shows as connected until it stops or goes stale", async () => {
@@ -537,4 +651,34 @@ test("presence: a running agent shows as connected until it stops or goes stale"
   assert.deepEqual(await connectedAgents(dir, Date.now() + 31_000), [], "stale after 30 seconds");
   stop();
   assert.deepEqual(await connectedAgents(dir), []);
+});
+
+test("free build: not-covered changes are built and recorded; exclusions still need a change request", async () => {
+  const { dir } = await fixture();
+  const off = await loadVault(dir);
+  assert.equal(checkChange(off, "Add a confetti animation on completing a task").signal, "not_covered");
+  await assert.rejects(linkWork(off, { requirements: [], summary: "x" }), /Free Build/);
+
+  await writeFile(join(dir, "charter.yaml"), "name: Todo App\nformat: 1\nfree_build: true\nfree_build_since: 2026-12-02T00:00:00Z\n");
+  const vault = await loadVault(dir);
+  const r = checkChange(vault, "Add a confetti animation on completing a task");
+  assert.equal(r.signal, "free_build");
+  assert.equal(r.report, undefined);
+  for (const ex of vault.exclusions) {
+    assert.equal(checkChange(vault, `${ex.data.title} ${ex.body}`).signal, "conflicts_with_exclusion");
+  }
+  await recordFreeBuild(vault, { kind: "change", description: "Confetti on completing a task", feature: "Confetti" });
+  await recordFreeBuild(vault, { kind: "change", description: "Sound on completing a task", feature: "confetti" });
+  await recordFreeBuild(vault, { kind: "change", description: "Rename the Save button" });
+  await linkWork(vault, { requirements: [], summary: "Renamed Save to Keep", files: ["src/App.tsx"] });
+  await linkWork(vault, { requirements: [], summary: "Confetti and a chime", files: ["src/fx.ts"], feature: "Confetti" });
+
+  const groups = catchUpGroups(parseFreeBuildLog(await readFile(join(dir, "free-build.jsonl"), "utf8") + "{broken\n"));
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].title, "Confetti");
+  assert.deepEqual(groups[0].descriptions, ["Confetti on completing a task", "Sound on completing a task"]);
+  assert.deepEqual(groups[0].files, ["src/fx.ts"]);
+  assert.equal(groups[1].title, "Rename the Save button");
+  assert.deepEqual(groups[1].summaries, ["Renamed Save to Keep"]);
+  assert.match(catchUpBody(groups[1]), /Built in Free Build/);
 });

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
+import { FREE_BUILD_LOG, catchUpBody, catchUpGroups, parseFreeBuildLog } from "@charter/core/freebuild";
 import {
   CLAUDE_SECTION,
   CLAUDE_SECTION_HEADING,
@@ -7,6 +8,7 @@ import {
   nextId,
   parseFrontmatter,
   renderFrontmatter,
+  slugify,
   vaultTemplates,
 } from "@charter/core/markdown";
 
@@ -26,23 +28,22 @@ export interface Vault {
   project: string;
   name: string;
   docs: Doc[];
-  /** `.charter/` is its own checkout of the `charter` branch, synced with teammates. */
-  shared: boolean;
   /** Who is using the app (git user.name), recorded on decisions. */
   identity: string;
-  /** The project is a git repo, so its vault can be shared. */
-  canShare: boolean;
-  /** The vault branch has been pushed to a remote. */
-  published: boolean;
-  /** Sender addresses Intake watches, from `intake.yaml` (REQ-029-f0w). */
-  watch: string[];
+  /** What converting an old `charter` worktree vault did on this open, if anything (REQ-034-bpn). */
+  converted: string[];
+  /** charter.yaml as read, kept whole so turning Free Build on or off changes nothing else. */
+  config: Record<string, unknown>;
+  /** Free Build (REQ-040-epe): on, since when, and how many changes are recorded. */
+  freeBuild: { on: boolean; since?: string; recorded: number; log: string };
+  /** Where the vault goes (REQ-042-3ly): kept on this computer only, or committed with the code. */
+  storage: VaultStorage;
 }
 
+export type VaultStorage = "local" | "repo";
+
 interface VaultInfo {
-  shared: boolean;
   identity: string;
-  can_share: boolean;
-  published: boolean;
 }
 
 interface Snapshot {
@@ -72,25 +73,29 @@ function kindOf(rel: string): DocKind | undefined {
 /** Thrown by `openVault` when the folder has no `.charter/charter.yaml`. */
 export class NoVaultError extends Error {}
 
-export async function openVault(path: string): Promise<Vault> {
+export async function openVault(path: string, opts: { convert?: boolean } = {}): Promise<Vault> {
   let snap: Snapshot;
+  let converted: string[] = [];
   try {
+    // Opening a project turns a vault still on its own 'charter' worktree into an ordinary folder (REQ-034-bpn).
+    if (opts.convert) converted = await invoke<string[]>("convert_vault", { project: path.replace(/[\\/]\.charter[\\/]?$/, "") });
     snap = await invoke<Snapshot>("open_vault", { path });
   } catch (err) {
     if (err === "NO_VAULT") throw new NoVaultError(path);
     throw new Error(String(err));
   }
   let name = snap.project.split("/").pop() ?? "Project";
+  let config: Record<string, unknown> = {};
+  let log = "";
   const docs: Doc[] = [];
-  let watch: string[] = [];
   for (const file of snap.files) {
-    if (file.rel === "intake.yaml") {
-      const w = (parse(file.content) as { watch?: unknown } | null)?.watch;
-      watch = Array.isArray(w) ? w.map(String) : [];
+    if (file.rel === "charter.yaml") {
+      config = (parse(file.content) as Record<string, unknown> | null) ?? {};
+      if (typeof config.name === "string") name = config.name;
       continue;
     }
-    if (file.rel === "charter.yaml") {
-      name = (parse(file.content) as { name?: string } | null)?.name ?? name;
+    if (file.rel === FREE_BUILD_LOG) {
+      log = file.content;
       continue;
     }
     const kind = kindOf(file.rel);
@@ -101,7 +106,15 @@ export async function openVault(path: string): Promise<Vault> {
     docs.push({ rel: file.rel, kind, data, body: body.replace(/^\n+/, "") });
   }
   const info = await invoke<VaultInfo>("vault_info", { dir: snap.dir });
-  return { dir: snap.dir, project: snap.project, name, docs, shared: info.shared, identity: info.identity, canShare: info.can_share, published: info.published, watch };
+  const freeBuild = {
+    on: config.free_build === true,
+    ...(typeof config.free_build_since === "string" ? { since: config.free_build_since } : {}),
+    recorded: parseFreeBuildLog(log).length,
+    log,
+  };
+  // A vault without the setting is committed with the code, as before REQ-042-3ly.
+  const storage: VaultStorage = config.vault_storage === "local" ? "local" : "repo";
+  return { dir: snap.dir, project: snap.project, name, docs, identity: info.identity, converted, config, freeBuild, storage };
 }
 
 function write(dir: string, rel: string, content: string, createNew = false) {
@@ -118,18 +131,41 @@ export interface SetupResult {
 }
 
 /**
- * Set up a project completely (REQ-027-txx): git, the vault on its own `charter`
- * branch, .gitignore, .mcp.json, CLAUDE.md, first commits, push when there's a remote.
+ * Set up a project completely (REQ-027-txx, REQ-034-bpn, REQ-042-3ly): git, the vault in
+ * `.charter/` kept local or committed with the code, .mcp.json, CLAUDE.md, a first commit.
+ * Never pushes.
  */
-export async function setupProject(project: string, name: string, cliPath?: string): Promise<SetupResult> {
+export async function setupProject(project: string, name: string, storage: VaultStorage, cliPath?: string): Promise<SetupResult> {
+  const templates = vaultTemplates(name);
+  templates["charter.yaml"] = stringify({ ...(parse(templates["charter.yaml"]) as Record<string, unknown>), vault_storage: storage });
   const r = await invoke<{ steps: string[]; ai_connected: boolean }>("setup_project", {
     project,
-    templates: vaultTemplates(name),
+    templates,
     cliPath: cliPath ?? null,
     claudeSection: CLAUDE_SECTION,
     claudeHeading: CLAUDE_SECTION_HEADING,
+    storage,
   });
   return { steps: r.steps, aiConnected: r.ai_connected };
+}
+
+/**
+ * Change where the vault goes (REQ-042-3ly). Keep local adds `.charter/` to `.gitignore` and
+ * stops tracking it (files stay); Push with the code stages it. Returns what was done.
+ */
+export async function setVaultStorage(vault: Vault, storage: VaultStorage): Promise<string[]> {
+  await write(vault.dir, "charter.yaml", stringify({ ...vault.config, vault_storage: storage }));
+  return invoke<string[]>("set_vault_storage", { project: vault.project, storage });
+}
+
+/** Whether any commit still contains `.charter/`. */
+export function vaultInHistory(project: string): Promise<boolean> {
+  return invoke<boolean>("vault_in_history", { project });
+}
+
+/** Remove `.charter/` from every commit on the local branches and tags, keeping its files (REQ-042-3ly). */
+export function removeVaultHistory(project: string): Promise<string[]> {
+  return invoke<string[]>("remove_vault_history", { project });
 }
 
 /** Add Charter's MCP server and rules to a project set up without them. */
@@ -141,11 +177,6 @@ export function connectAi(project: string, cliPath: string): Promise<string[]> {
 export async function aiServer(): Promise<{ path: string; nodeOk: boolean; nodeProblem?: string }> {
   const r = await invoke<{ path: string; node_ok: boolean; node_problem: string | null }>("ai_server");
   return { path: r.path, nodeOk: r.node_ok, nodeProblem: r.node_problem ?? undefined };
-}
-
-/** Push a vault set up without a remote, once the repo has one. */
-export function publishVault(vault: Vault): Promise<string> {
-  return invoke<string>("publish_vault", { dir: vault.dir });
 }
 
 const NEW_ITEM = {
@@ -160,8 +191,8 @@ function itemsOf(vault: Vault, kind: DocKind) {
 
 export async function createItem(vault: Vault, kind: "requirement" | "exclusion" | "bug", fields: Meta = {}, body = "") {
   const spec = NEW_ITEM[kind];
-  // Shared vaults get a random suffix so two devices never create the same id.
-  const id = nextId(spec.prefix, itemsOf(vault, kind), vault.shared ? idSuffix() : undefined);
+  // A random suffix, so the app and an agent creating an item at once never clash.
+  const id = nextId(spec.prefix, itemsOf(vault, kind), idSuffix());
   const data: Meta =
     kind === "requirement"
       ? { id, title: spec.title, status: "draft", priority: "should", ...fields }
@@ -175,7 +206,7 @@ export async function createItem(vault: Vault, kind: "requirement" | "exclusion"
 
 /** Create a parent topic for requirements. */
 export async function createTopic(vault: Vault, title: string, description = "", parent?: string): Promise<Doc> {
-  const id = nextId("TOP", itemsOf(vault, "topic"), vault.shared ? idSuffix() : undefined);
+  const id = nextId("TOP", itemsOf(vault, "topic"), idSuffix());
   const data: Meta = { id, title, ...(parent ? { parent } : {}) };
   const doc: Doc = { rel: `topics/${id}.md`, kind: "topic", data, body: description };
   await write(vault.dir, doc.rel, renderFrontmatter(data, description), true);
@@ -238,6 +269,10 @@ export async function approveChange(vault: Vault, cr: Doc): Promise<Doc> {
       status: "approved",
       ...(topic ? { topic } : {}),
       ...auditOf(cr, vault.identity, new Date().toISOString()),
+      // The structured view carries over: summary, features and the answered questions (REQ-036-znu).
+      ...(typeof cr.data.summary === "string" && cr.data.summary ? { summary: cr.data.summary } : {}),
+      ...(featuresOf(cr).length ? { features: featuresOf(cr) } : {}),
+      ...(clarifyingOf(cr).some((q) => q.answer) ? { clarifying_questions: clarifyingOf(cr).filter((q) => q.answer) } : {}),
     },
     cr.body.replace(/^#[^\n]*\n+/, ""),
   );
@@ -256,6 +291,21 @@ export async function approveChange(vault: Vault, cr: Doc): Promise<Doc> {
   return req;
 }
 
+/**
+ * Approve several change requests in turn, each exactly as its own Approve does (REQ-039-upl).
+ * Each new requirement is added to the working copy, so the next one gets the next number.
+ */
+export async function approveAll(vault: Vault, crs: Doc[]): Promise<Doc[]> {
+  const working: Vault = { ...vault, docs: [...vault.docs] };
+  const created: Doc[] = [];
+  for (const cr of crs) {
+    const req = await approveChange(working, cr);
+    working.docs.push(req);
+    created.push(req);
+  }
+  return created;
+}
+
 export interface Question {
   question: string;
   asked_by: string;
@@ -263,6 +313,37 @@ export interface Question {
   answer?: string;
   answered_by?: string;
   answered_at?: string;
+}
+
+/** An included feature or category of a request (REQ-036-znu). */
+export interface Feature {
+  title: string;
+  detail?: string;
+}
+
+/** A question the proposing agent raised, answered by the user in the app (REQ-036-znu). */
+export interface ClarifyingQuestion {
+  question: string;
+  answer?: string;
+  answered_by?: string;
+  answered_at?: string;
+}
+
+export function featuresOf(doc: Doc): Feature[] {
+  return Array.isArray(doc.data.features)
+    ? (doc.data.features as Feature[]).filter((f) => f && typeof f.title === "string")
+    : [];
+}
+
+export function clarifyingOf(doc: Doc): ClarifyingQuestion[] {
+  return Array.isArray(doc.data.clarifying_questions)
+    ? (doc.data.clarifying_questions as ClarifyingQuestion[]).filter((q) => q && typeof q.question === "string")
+    : [];
+}
+
+/** The request has the structured view's fields (summary, features or questions). */
+export function isStructured(doc: Doc): boolean {
+  return (typeof doc.data.summary === "string" && doc.data.summary.trim() !== "") || featuresOf(doc).length > 0 || clarifyingOf(doc).length > 0;
 }
 
 export function questionsOf(doc: Doc): Question[] {
@@ -284,24 +365,95 @@ export function removeDoc(vault: Vault, doc: Doc) {
   return invoke<void>("remove_vault_file", { dir: vault.dir, rel: doc.rel });
 }
 
-export interface SyncResult {
-  received: boolean;
-  pushed: boolean;
+/** Turn Free Build on (REQ-040-epe): agents build without change requests and Charter records each change. */
+export async function startFreeBuild(vault: Vault) {
+  const config = { ...vault.config, free_build: true, free_build_since: new Date().toISOString() };
+  await write(vault.dir, "charter.yaml", stringify(config));
 }
 
-/** Commit, pull and push a shared vault. No-op for a local-only vault. */
-export function syncVault(vault: Vault) {
-  return invoke<SyncResult>("sync_vault", { dir: vault.dir });
+/**
+ * Turn Free Build off and catch the requirements up (REQ-040-epe): every recorded change
+ * becomes a change request marked Built in Free Build, one per feature (REQ-038-dqz),
+ * then the log is cleared. Returns the new change request ids.
+ */
+export async function endFreeBuild(vault: Vault): Promise<string[]> {
+  const groups = catchUpGroups(parseFreeBuildLog(vault.freeBuild.log));
+  const topics = new Set(itemsOf(vault, "topic").map((t) => t.data.id));
+  const known = [...itemsOf(vault, "change")];
+  const ids: string[] = [];
+  for (const g of groups) {
+    const id = nextId("CR", known, idSuffix());
+    const data: Meta = {
+      id,
+      title: g.title,
+      status: "proposed",
+      created: new Date().toISOString(),
+      requested_by: "Built in Free Build",
+      free_build: true,
+      ...(g.topic && topics.has(g.topic) ? { topic: g.topic } : {}),
+      ...(g.summaries.length ? { summary: g.summaries.join(" ") } : g.descriptions.length ? { summary: g.descriptions.join(" ") } : {}),
+      ...(g.descriptions.length > 1 ? { features: g.descriptions.map((d) => ({ title: d })) } : {}),
+      ...(g.files.length ? { files: g.files } : {}),
+    };
+    const rel = `changes/${id}-${slugify(g.title)}.md`;
+    await write(vault.dir, rel, renderFrontmatter(data, `# ${g.title}\n\n${catchUpBody(g, vault.freeBuild.since)}\n`), true);
+    known.push({ rel, kind: "change", data: { ...data, id }, body: "" });
+    ids.push(id);
+  }
+  // The log is cleared only once its change requests exist.
+  await write(vault.dir, FREE_BUILD_LOG, "");
+  const { free_build: _on, free_build_since: _since, ...rest } = vault.config;
+  await write(vault.dir, "charter.yaml", stringify(rest));
+  return ids;
 }
 
-/** Move the vault onto its own branch and push it. Returns notes about the code branch. */
-export function shareVault(vault: Vault) {
-  return invoke<string[]>("share_vault", { project: vault.project });
+/** One requirement in another's history (REQ-041-8se). */
+export interface HistoryEntry {
+  req: Doc;
+  /** The change request it came from, if any. */
+  source?: Doc;
+  date: string;
 }
 
-/** Clone only the shared vault (no code) into `<project>/.charter`. Returns the project path. */
-export function joinVault(url: string, project: string) {
-  return invoke<string>("join_vault", { url, project });
+/**
+ * The history of one requirement (REQ-041-8se), built fresh for that requirement only.
+ * Earlier: the requirements its source change request changed (`affects`), and theirs, back to the first.
+ * Later: requirements whose change request lists it in `affects`, and their later changes too. Newest first.
+ */
+export function requirementHistory(vault: Vault, req: Doc): { earlier: HistoryEntry[]; later: HistoryEntry[] } {
+  const reqs = vault.docs.filter((d) => d.kind === "requirement");
+  const num = (id: unknown) => /^REQ-(\d+)/.exec(String(id ?? ""))?.[1];
+  // Affects lists sometimes give only the number part of an id (REQ-002 for REQ-002-mcp-scope-gate).
+  const find = (id: string) => reqs.find((r) => r.data.id === id) ?? reqs.find((r) => num(r.data.id) !== undefined && num(r.data.id) === num(id));
+  const sourceOf = (r: Doc) => vault.docs.find((d) => d.kind === "change" && d.data.id === r.data.source);
+  const affectsOf = (r: Doc): Doc[] => {
+    const a = sourceOf(r)?.data.affects;
+    return Array.isArray(a) ? a.flatMap((id) => find(String(id)) ?? []).filter((x) => x.rel !== r.rel) : [];
+  };
+  const walk = (next: (r: Doc) => Doc[]) => {
+    const seen = new Set([req.rel]);
+    const out: Doc[] = [];
+    const queue = [req];
+    while (queue.length) {
+      for (const n of next(queue.shift()!)) {
+        if (seen.has(n.rel)) continue;
+        seen.add(n.rel);
+        out.push(n);
+        queue.push(n);
+      }
+    }
+    return out;
+  };
+  const entry = (r: Doc): HistoryEntry => {
+    const source = sourceOf(r);
+    const date = String(r.data.approved_at ?? r.data.requested_at ?? source?.data.created ?? "");
+    return { req: r, ...(source ? { source } : {}), date };
+  };
+  const newest = (a: HistoryEntry, b: HistoryEntry) => b.date.localeCompare(a.date) || String(b.req.data.id).localeCompare(String(a.req.data.id));
+  return {
+    earlier: walk(affectsOf).map(entry).sort(newest),
+    later: walk((r) => reqs.filter((o) => affectsOf(o).some((x) => x.rel === r.rel))).map(entry).sort(newest),
+  };
 }
 
 function today() {
@@ -309,38 +461,6 @@ function today() {
 }
 
 // ---- Intake (REQ-029-f0w) ----
-
-/** Save the watched sender addresses, shared with the team in `intake.yaml`. */
-export async function saveWatch(vault: Vault, watch: string[]) {
-  const clean = [...new Set(watch.map((w) => w.trim().toLowerCase()).filter(Boolean))];
-  const body = clean.length ? `watch:\n${clean.map((w) => `  - ${JSON.stringify(w)}`).join("\n")}\n` : "watch: []\n";
-  await write(vault.dir, "intake.yaml", `# Sender addresses Charter's Intake watches.\n${body}`);
-}
-
-export interface IntakeConnection {
-  connected: boolean;
-  email?: string;
-  storage?: "keychain" | "file";
-}
-
-export async function intakeStatus(): Promise<IntakeConnection> {
-  const s = await invoke<{ connected: boolean; email: string | null; storage: "keychain" | "file" | null }>("intake_status");
-  return { connected: s.connected, email: s.email ?? undefined, storage: s.storage ?? undefined };
-}
-
-export async function intakeConnect(email: string, password: string): Promise<IntakeConnection> {
-  const s = await invoke<{ connected: boolean; email: string | null; storage: "keychain" | "file" | null }>("intake_connect", { email, password });
-  return { connected: s.connected, email: s.email ?? undefined, storage: s.storage ?? undefined };
-}
-
-export function intakeDisconnect(): Promise<void> {
-  return invoke<void>("intake_disconnect");
-}
-
-/** Fetch new emails from watched senders into the vault. */
-export async function intakeCheck(vault: Vault): Promise<number> {
-  return (await invoke<{ added: number }>("intake_check", { dir: vault.dir, watch: vault.watch })).added;
-}
 
 /** Run the user's AI tool in the project to classify waiting items. Resolves with its exit code. */
 export function runClassify(vault: Vault, command: string): Promise<number> {

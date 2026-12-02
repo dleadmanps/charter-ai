@@ -4,7 +4,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { withClaudeSection, withMcpEntry } from "./markdown.js";
-import { VAULT_BRANCH, isShared, shareVault } from "./sync.js";
+import { convertWorktreeVault, setVaultStorage } from "./git.js";
+import type { VaultStorage } from "./types.js";
 import { VAULT_DIR, initVault } from "./vault.js";
 
 const run = promisify(execFile);
@@ -62,6 +63,11 @@ export interface SetupOptions {
   name: string;
   /** Absolute path to Charter's `cli.js`. Without it the AI connection is left for later. */
   cliPath?: string;
+  /**
+   * Where the vault goes (REQ-042-3ly). A new vault defaults to `local`. For an
+   * existing vault it's only changed when given.
+   */
+  storage?: VaultStorage;
 }
 
 export interface SetupResult {
@@ -71,10 +77,11 @@ export interface SetupResult {
 }
 
 /**
- * Set up a project completely (REQ-027-txx): git repository, vault on its own
- * `charter` branch at `.charter/`, `.gitignore`, `.mcp.json`, `CLAUDE.md`, the
- * first commits, and a push when there's an `origin` remote. Every step is skipped
- * when it's already done.
+ * Set up a project completely (REQ-027-txx as amended by REQ-034-bpn and
+ * REQ-042-3ly): git repository, vault at `.charter/` (kept local by default, or
+ * committed with the code), `.mcp.json`, `CLAUDE.md`, and the first commit when
+ * the code branch has none. Never pushes and needs no remote. A vault still on its own `charter` worktree is converted.
+ * Every step is skipped when it's already done.
  */
 export async function setupProject(projectDir: string, opts: SetupOptions): Promise<SetupResult> {
   const dir = resolve(projectDir);
@@ -86,25 +93,22 @@ export async function setupProject(projectDir: string, opts: SetupOptions): Prom
     steps.push("Created a git repository (branch main)");
   }
 
+  steps.push(...(await convertWorktreeVault(dir)));
   const vaultDir = join(dir, VAULT_DIR);
   if (!existsSync(join(vaultDir, "charter.yaml"))) {
     await initVault(dir, opts.name);
     steps.push("Created the Charter vault");
-  }
-  if (!isShared(vaultDir)) {
-    const { pushed } = await shareVault(dir);
-    steps.push(`Put the vault on its own branch '${VAULT_BRANCH}', ignored by the code branches`);
-    steps.push(
-      pushed
-        ? `Pushed '${VAULT_BRANCH}' to origin, so teammates can join`
-        : `No remote yet: '${VAULT_BRANCH}' stays local until you add one and share it (Share in the app, or \`charter share\`)`,
-    );
+    steps.push(...(await setVaultStorage(dir, opts.storage ?? "local")).filter((s) => !s.startsWith("Set the vault")));
+    steps.push(opts.storage === "repo" ? "The vault is pushed with the code" : "The vault is kept on this computer only");
+  } else if (opts.storage) {
+    steps.push(...(await setVaultStorage(dir, opts.storage)));
   }
 
   if (opts.cliPath) steps.push(...(await connectAi(dir, opts.cliPath)));
 
   if ((await tryGit(dir, "rev-parse", "--verify", "--quiet", "HEAD")) === undefined) {
-    const files = [".gitignore", ".mcp.json", "CLAUDE.md"].filter((f) => existsSync(join(dir, f)));
+    const local = (await tryGit(dir, "check-ignore", "-q", VAULT_DIR)) !== undefined;
+    const files = [...(local ? [] : [VAULT_DIR]), ".gitignore", ".mcp.json", "CLAUDE.md"].filter((f) => existsSync(join(dir, f)));
     await git(dir, "add", "--", ...files);
     await git(dir, "commit", "-q", "-m", "Set up Charter");
     steps.push(`First commit on the code branch (${files.join(", ")})`);
@@ -113,17 +117,4 @@ export async function setupProject(projectDir: string, opts: SetupOptions): Prom
   const mcpPath = join(dir, ".mcp.json");
   const aiConnected = existsSync(mcpPath) && withMcpEntry(await readFile(mcpPath, "utf8"), "x") === undefined;
   return { steps, aiConnected };
-}
-
-/** Push a shared vault that has no upstream yet, once the repo has an `origin` remote. */
-export async function publishVault(vaultDir: string): Promise<string> {
-  if (!isShared(vaultDir)) throw new Error("This vault isn't on its own branch yet.");
-  if (await tryGit(vaultDir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")) {
-    return "Already published: teammates can join with this repo's URL.";
-  }
-  if (!(await tryGit(vaultDir, "remote", "get-url", "origin"))) {
-    throw new Error("Add a remote first, for example: git remote add origin <url>");
-  }
-  await git(vaultDir, "push", "-q", "-u", "origin", VAULT_BRANCH);
-  return `Pushed '${VAULT_BRANCH}' to origin. Teammates can join with this repo's URL.`;
 }

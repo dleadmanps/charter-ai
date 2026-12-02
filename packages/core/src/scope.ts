@@ -35,7 +35,7 @@ export interface ScopeMatch {
  * `in_scope` only when an approved requirement was cited and the quoted text was
  * found in it. Charter never infers coverage (REQ-013).
  */
-export type ScopeSignal = "in_scope" | "conflicts_with_exclusion" | "not_covered";
+export type ScopeSignal = "in_scope" | "conflicts_with_exclusion" | "not_covered" | "free_build";
 
 export interface ScopeCheck {
   signal: ScopeSignal;
@@ -61,6 +61,10 @@ export interface CheckInput {
   requirement?: string;
   /** The exact sentence from that requirement that states the change. */
   quote?: string;
+  /** Free Build: the feature this change belongs to, so catch-up groups its changes into one change request. */
+  feature?: string;
+  /** Free Build: an existing topic id for the catch-up change request. */
+  topic?: string;
 }
 
 /** Quotes shorter than this many words can't state a change on their own. */
@@ -106,6 +110,25 @@ function rank(
  */
 export function checkChange(vault: Vault, input: CheckInput | string, threshold = 0.25): ScopeCheck {
   const { description, requirement, quote } = typeof input === "string" ? { description: input } : input;
+  const result = check(vault, description, requirement, quote, threshold);
+  // Free Build (REQ-040-epe): what would need a change request is built now and recorded.
+  // Exclusions still apply.
+  if (vault.config.free_build && result.signal === "not_covered") {
+    return {
+      signal: "free_build",
+      candidates: result.candidates,
+      exclusions: result.exclusions,
+      pendingChanges: result.pendingChanges,
+      guidance:
+        "Free Build is on: build it, no change request needed. Charter has recorded this change. When done, call " +
+        "charter_link_work with requirements [], the same `feature`, a summary and the files changed. When Free Build " +
+        "is turned off, the recorded changes become change requests so the requirements catch up.",
+    };
+  }
+  return result;
+}
+
+function check(vault: Vault, description: string, requirement: string | undefined, quote: string | undefined, threshold: number): ScopeCheck {
   const query = terms(description);
   const candidates = rank(query, inScope(vault), threshold);
   const exclusions = rank(query, vault.exclusions, threshold);

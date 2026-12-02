@@ -14,11 +14,36 @@ export interface Question {
   answered_at?: string;
 }
 
+/** An included feature or category of a request, shown as a card (REQ-036-znu). */
+export interface Feature {
+  title: string;
+  detail?: string;
+}
+
+/** A question the proposing agent raised about an ambiguity, answered by the user in the app (REQ-036-znu). */
+export interface ClarifyingQuestion {
+  question: string;
+  answer?: string;
+  answered_by?: string;
+  answered_at?: string;
+}
+
 export interface VaultConfig {
   name: string;
   /** Vault format version, bumped on breaking changes to the file layout. */
   format: number;
+  /** Free Build is on: agents build without change requests, and Charter records each change (REQ-040-epe). */
+  free_build?: boolean;
+  /** When Free Build was turned on. */
+  free_build_since?: string;
+  /**
+   * Where the vault goes (REQ-042-3ly): `local` keeps `.charter/` on this computer only
+   * (git-ignored), `repo` commits it with the code. Missing means `repo`, as before.
+   */
+  vault_storage?: VaultStorage;
 }
+
+export type VaultStorage = "local" | "repo";
 
 /** A markdown file with YAML frontmatter, as stored in the vault. */
 export interface VaultDoc<T> {
@@ -36,6 +61,10 @@ export interface RequirementMeta {
   tags?: string[];
   /** Parent topic id (TOP-xxx). */
   topic?: string;
+  /** Carried over from the change request on approval (REQ-036-znu). */
+  summary?: string;
+  features?: Feature[];
+  clarifying_questions?: ClarifyingQuestion[];
 }
 
 /** A parent grouping of requirements, e.g. "Desktop app". With `parent`, it is a sub-topic (one level deep). */
@@ -79,6 +108,12 @@ export interface ChangeRequestMeta {
   new_topic?: NewTopic;
   /** Intake item (email) this request came from (REQ-029-f0w). */
   intake?: string;
+  /** Short, general description, written by the proposing agent (REQ-036-znu). */
+  summary?: string;
+  /** Included features or categories (REQ-036-znu). */
+  features?: Feature[];
+  /** Ambiguities the proposing agent wants cleared up; the user answers them in the app (REQ-036-znu). */
+  clarifying_questions?: ClarifyingQuestion[];
 }
 
 /** What an intake item became once classified. `waiting` until someone classifies it. */
@@ -86,15 +121,17 @@ export type IntakeStatus = "waiting" | "change_request" | "bug" | "no_action";
 
 /** An email from a watched sender, waiting to be classified (REQ-029-f0w). Body: the plain text. */
 export interface IntakeMeta {
-  /** `INT-` plus a hash of the Message-ID, so the same email is never added twice. */
+  /** `INT-` plus a hash of the Message-ID (or sender + date + subject), so the same email is never added twice. */
   id: string;
   title: string;
   from: string;
   date: string;
   message_id: string;
   status: IntakeStatus;
-  /** The change request or bug it became. */
+  /** The change request or bug it became (the first, when there are several). */
   result?: string;
+  /** Every change request it became, when the email asked for several features (REQ-038-dqz). */
+  results?: string[];
   classified_by?: string;
   classified_at?: string;
 }
@@ -117,11 +154,6 @@ export interface BugMeta {
   fixed_at?: string;
   fix_summary?: string;
   commit?: string;
-}
-
-/** `intake.yaml`: the sender addresses to watch, shared with the team. */
-export interface IntakeConfig {
-  watch: string[];
 }
 
 export interface Vault {

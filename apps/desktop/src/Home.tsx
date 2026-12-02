@@ -1,7 +1,7 @@
 // Home screen shown every time the app opens (REQ-031-ejf).
 import { useEffect, useState } from "react";
 import appIcon from "../src-tauri/icons/128x128.png";
-import { NoVaultError, openVault, syncVault } from "./vault";
+import { NoVaultError, openVault } from "./vault";
 
 const RECENT = "charter.recentProjects";
 const MAX_RECENT = 10;
@@ -39,12 +39,7 @@ interface Summary {
 
 async function summarize(project: string): Promise<Summary> {
   try {
-    let v = await openVault(project);
-    if (v.shared) {
-      // Shared projects are synced first so the count is current.
-      await syncVault(v).catch(() => undefined);
-      v = await openVault(project);
-    }
+    const v = await openVault(project);
     const waiting = v.docs.filter(
       (d) =>
         (d.kind === "change" && (d.data.status === "proposed" || d.data.status === "needs_info")) ||
@@ -61,7 +56,6 @@ export function Home(props: {
   onNew: () => void;
   onOpen: () => void;
   onOpenProject: (project: string) => void;
-  join: React.ReactNode;
   error: string | null;
 }) {
   const [recent, setRecent] = useState<string[]>(readRecent);
@@ -99,7 +93,6 @@ export function Home(props: {
           Open project
         </button>
       </div>
-      {props.join}
       {props.error && <p className="error">{props.error}</p>}
 
       <section className="recent">

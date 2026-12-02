@@ -1,11 +1,11 @@
+import { FREE_BUILD_LOG, type FreeBuildEntry } from "./freebuild.js";
 import { appendFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { idSuffix, nextId, renderFrontmatter, slugify } from "./markdown.js";
-import { isShared } from "./sync.js";
 import { loadVault } from "./vault.js";
-import type { ChangeRequestMeta, NewTopic, Question, TraceEntry, Vault } from "./types.js";
+import type { ChangeRequestMeta, Feature, NewTopic, Question, TraceEntry, Vault } from "./types.js";
 
 export interface ProposeChangeInput {
   title: string;
@@ -19,6 +19,12 @@ export interface ProposeChangeInput {
   newTopic?: NewTopic;
   /** Intake item (email) it came from. */
   intake?: string;
+  /** Short, general description (REQ-036-znu). */
+  summary?: string;
+  /** Included features or categories (REQ-036-znu). */
+  features?: Feature[];
+  /** Clarifying questions about ambiguities, for the user to answer in the app (REQ-036-znu). */
+  questions?: string[];
 }
 
 // Proposals in one process take turns, so two at once can't pick the same id.
@@ -58,7 +64,7 @@ async function writeProposal(vault: Vault, input: ProposeChangeInput): Promise<C
     if (p.data.parent) throw new Error(`${parent} is already a sub-topic; sub-topics are one level deep. Use its parent ${p.data.parent}.`);
   }
   const dir = join(vault.dir, "changes");
-  const id = nextId("CR", [...vault.changes, ...(await idsOnDisk(dir))], isShared(vault.dir) ? idSuffix() : undefined);
+  const id = nextId("CR", [...vault.changes, ...(await idsOnDisk(dir))], idSuffix());
   const meta: ChangeRequestMeta = {
     id,
     title: input.title,
@@ -69,6 +75,13 @@ async function writeProposal(vault: Vault, input: ProposeChangeInput): Promise<C
     ...(input.topic ? { topic: input.topic } : {}),
     ...(input.newTopic ? { new_topic: input.newTopic } : {}),
     ...(input.intake ? { intake: input.intake } : {}),
+    ...(input.summary?.trim() ? { summary: input.summary.trim() } : {}),
+    ...(input.features?.length
+      ? { features: input.features.map((f) => ({ title: f.title.trim(), ...(f.detail?.trim() ? { detail: f.detail.trim() } : {}) })) }
+      : {}),
+    ...(input.questions?.some((q) => q.trim())
+      ? { clarifying_questions: input.questions.filter((q) => q.trim()).map((q) => ({ question: q.trim() })) }
+      : {}),
   };
   await mkdir(dir, { recursive: true });
   const path = join(dir, `${id}-${slugify(input.title)}.md`);
@@ -78,12 +91,31 @@ async function writeProposal(vault: Vault, input: ProposeChangeInput): Promise<C
   return { ...meta, path };
 }
 
+/** Append one change to the Free Build log (REQ-040-epe). */
+export async function recordFreeBuild(vault: Vault, entry: Omit<FreeBuildEntry, "at">): Promise<FreeBuildEntry> {
+  const record: FreeBuildEntry = { at: new Date().toISOString(), ...entry };
+  await appendFile(join(vault.dir, FREE_BUILD_LOG), JSON.stringify(record) + "\n");
+  return record;
+}
+
 /** Append a traceability record linking work to requirement ids. */
-export async function linkWork(vault: Vault, entry: Omit<TraceEntry, "at">): Promise<TraceEntry> {
+export async function linkWork(vault: Vault, entry: Omit<TraceEntry, "at"> & { feature?: string }): Promise<TraceEntry | FreeBuildEntry> {
+  if (entry.requirements.length === 0) {
+    // Work built in Free Build has no requirement yet; it is recorded for catch-up (REQ-040-epe).
+    if (!vault.config.free_build) throw new Error("Give the requirement id(s) the work implements. Only work built in Free Build has none.");
+    return recordFreeBuild(vault, {
+      kind: "built",
+      summary: entry.summary,
+      ...(entry.files?.length ? { files: entry.files } : {}),
+      ...(entry.feature?.trim() ? { feature: entry.feature.trim() } : {}),
+    });
+  }
+  const { feature: _feature, ...trace } = entry;
+  entry = trace;
   const known = new Set(vault.requirements.map((r) => r.data.id));
   const unknown = entry.requirements.filter((id) => !known.has(id));
   if (unknown.length) throw new Error(`Unknown requirement id(s): ${unknown.join(", ")}`);
-  const record: TraceEntry = { at: new Date().toISOString(), ...entry };
+  const record: TraceEntry = { at: new Date().toISOString(), ...(entry as Omit<TraceEntry, "at">) };
   await appendFile(join(vault.dir, "trace.jsonl"), JSON.stringify(record) + "\n");
   return record;
 }
@@ -172,7 +204,7 @@ export interface WaitOptions {
   pollMs?: number;
   signal?: AbortSignal;
   onPoll?: (elapsedMs: number) => void;
-  /** Runs before each read, e.g. to pull a shared vault so remote decisions arrive. */
+  /** Runs before each read. */
   beforePoll?: () => Promise<void>;
 }
 

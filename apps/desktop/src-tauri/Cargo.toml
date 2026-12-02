@@ -24,8 +24,3 @@ log = "0.4"
 tauri = { version = "2.12.7", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
-imap = "2.4.1"
-native-tls = "0.2"
-mailparse = "0.19.0"
-sha2 = "0.11.1"
-keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native"] }

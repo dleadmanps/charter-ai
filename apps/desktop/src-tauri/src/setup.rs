@@ -1,16 +1,15 @@
-//! Full project setup (REQ-027-txx). Mirrors `packages/core/src/setup.ts`: git
-//! repository, vault on its own `charter` branch, `.gitignore`, `.mcp.json`,
-//! `CLAUDE.md`, the first commits, and a push when there's an `origin` remote.
-//! Every step is skipped when it's already done.
+//! Full project setup (REQ-027-txx as amended by REQ-034-bpn and REQ-042-3ly). Mirrors
+//! `packages/core/src/setup.ts`: git repository, vault at `.charter/` (kept local or
+//! committed with the code), `.mcp.json`, `CLAUDE.md`, and the first commit when the
+//! code branch has none. Never pushes. Every step is skipped when it's already done.
 
-use crate::sync::{git, is_shared, share_vault};
+use crate::git::{apply_storage, convert_vault, git};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const VAULT_DIR: &str = ".charter";
-const VAULT_BRANCH: &str = "charter";
 const VAULT_FOLDERS: [&str; 4] = ["requirements", "exclusions", "changes", "topics"];
 
 const GIT_IDENTITY_HELP: &str = "Git needs your name and email before Charter can set up the project. Run:\n  git config --global user.name \"Your Name\"\n  git config --global user.email \"you@example.com\"";
@@ -76,7 +75,8 @@ fn connect(project: &Path, cli_path: &str, claude_section: &str, claude_heading:
 }
 
 /// Set up a project completely. `templates` are the vault's starting files
-/// (from `vaultTemplates` in core); `cli_path` is Charter's `cli.js`, if known.
+/// (from `vaultTemplates` in core, with `vault_storage` in `charter.yaml`);
+/// `cli_path` is Charter's `cli.js`, if known; `storage` is `local` or `repo`.
 #[tauri::command(async)]
 pub fn setup_project(
   project: String,
@@ -84,7 +84,9 @@ pub fn setup_project(
   cli_path: Option<String>,
   claude_section: String,
   claude_heading: String,
+  storage: Option<String>,
 ) -> Result<SetupResult, String> {
+  let storage = storage.unwrap_or_else(|| "local".into());
   let project = PathBuf::from(project);
   check_git_ready(&project)?;
   let mut steps: Vec<String> = Vec::new();
@@ -94,6 +96,7 @@ pub fn setup_project(
     steps.push("Created a git repository (branch main)".into());
   }
 
+  steps.extend(convert_vault(project.to_string_lossy().into_owned())?);
   let vault = project.join(VAULT_DIR);
   if !vault.join("charter.yaml").is_file() {
     for folder in VAULT_FOLDERS {
@@ -106,25 +109,19 @@ pub fn setup_project(
       }
     }
     steps.push("Created the Charter vault".into());
+    steps.extend(apply_storage(&project, &storage)?);
+    steps.push(if storage == "repo" { "The vault is pushed with the code" } else { "The vault is kept on this computer only" }.into());
   }
-  if !is_shared(&vault) {
-    share_vault(project.to_string_lossy().into_owned())?;
-    steps.push(format!("Put the vault on its own branch '{VAULT_BRANCH}', ignored by the code branches"));
-    if git(&vault, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok() {
-      steps.push(format!("Pushed '{VAULT_BRANCH}' to origin, so teammates can join"));
-    } else {
-      steps.push(format!(
-        "No remote yet: '{VAULT_BRANCH}' stays local until you add one and share it (Share in the app, or `charter share`)"
-      ));
-    }
-  }
-
   if let Some(cli) = cli_path.as_deref() {
     steps.extend(connect(&project, cli, &claude_section, &claude_heading)?);
   }
 
   if git(&project, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
-    let files: Vec<&str> = [".gitignore", ".mcp.json", "CLAUDE.md"].into_iter().filter(|f| project.join(f).is_file()).collect();
+    let local = git(&project, &["check-ignore", "-q", VAULT_DIR]).is_ok();
+    let files: Vec<&str> = [VAULT_DIR, ".gitignore", ".mcp.json", "CLAUDE.md"]
+      .into_iter()
+      .filter(|f| !(local && *f == VAULT_DIR) && project.join(f).exists())
+      .collect();
     let mut args = vec!["add", "--"];
     args.extend(&files);
     git(&project, &args)?;
@@ -196,20 +193,6 @@ pub fn ai_server(app: tauri::AppHandle) -> Result<AiServer, String> {
   Ok(AiServer { path: path.to_string_lossy().into_owned(), node_ok: problem.is_none(), node_problem: problem })
 }
 
-/// Push a vault that was set up without a remote, once the repo has an `origin`.
-#[tauri::command(async)]
-pub fn publish_vault(dir: String) -> Result<String, String> {
-  let dir = PathBuf::from(dir);
-  if git(&dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok() {
-    return Ok("Already published: teammates can join with this repo's URL.".into());
-  }
-  if git(&dir, &["remote", "get-url", "origin"]).is_err() {
-    return Err("Add a remote first, for example: git remote add origin <url>".into());
-  }
-  git(&dir, &["push", "-q", "-u", "origin", VAULT_BRANCH])?;
-  Ok(format!("Pushed '{VAULT_BRANCH}' to origin. Teammates can join with this repo's URL."))
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -226,16 +209,33 @@ mod tests {
     git(&project, &["config", "user.email", "d@x"]).unwrap();
     let templates = BTreeMap::from([("charter.yaml".to_string(), "name: App\nformat: 1\n".to_string()), ("prd.md".to_string(), "# PRD\n".to_string())]);
     let p = project.to_string_lossy().into_owned();
-    let run = || setup_project(p.clone(), templates.clone(), Some("/c/cli.js".into()), "## Charter scope gate\n\nRules.\n".into(), "## Charter scope gate".into()).unwrap();
+    let run = || setup_project(p.clone(), templates.clone(), Some("/c/cli.js".into()), "## Charter scope gate\n\nRules.\n".into(), "## Charter scope gate".into(), Some("repo".into())).unwrap();
     let first = run();
     assert!(first.ai_connected);
     assert_eq!(first.steps[0], "Created the Charter vault");
     assert!(first.steps.iter().any(|s| s.starts_with("First commit on the code branch")));
-    assert!(is_shared(&project.join(VAULT_DIR)));
-    assert_eq!(git(&project, &["ls-files"]).unwrap(), ".gitignore\n.mcp.json\nCLAUDE.md");
+    assert!(!project.join(VAULT_DIR).join(".git").exists());
+    assert_eq!(git(&project, &["ls-files"]).unwrap(), ".charter/charter.yaml\n.charter/prd.md\n.mcp.json\nCLAUDE.md");
+    assert_eq!(git(&project, &["branch", "--format=%(refname:short)"]).unwrap(), "main");
     assert!(run().steps.is_empty());
-    assert!(publish_vault(project.join(VAULT_DIR).to_string_lossy().into_owned()).unwrap_err().contains("Add a remote first"));
     let _ = fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn keeps_a_new_vault_local_by_default() {
+    let project = std::env::temp_dir().join(format!("charter-setup-local-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&project);
+    fs::create_dir_all(&project).unwrap();
+    git(&project, &["init", "-q", "-b", "main"]).unwrap();
+    git(&project, &["config", "user.name", "Dana"]).unwrap();
+    git(&project, &["config", "user.email", "d@x"]).unwrap();
+    let templates = BTreeMap::from([("charter.yaml".to_string(), "name: App\nformat: 1\nvault_storage: local\n".to_string())]);
+    let r = setup_project(project.to_string_lossy().into_owned(), templates, None, String::new(), "## x".into(), None).unwrap();
+    assert!(r.steps.iter().any(|s| s == "The vault is kept on this computer only"));
+    assert_eq!(git(&project, &["ls-files"]).unwrap(), ".gitignore");
+    assert!(project.join(".charter/charter.yaml").is_file());
+    assert_eq!(git(&project, &["status", "--porcelain"]).unwrap(), "");
+    let _ = fs::remove_dir_all(&project);
   }
 
   #[test]

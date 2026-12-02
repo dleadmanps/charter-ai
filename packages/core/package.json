@@ -13,6 +13,10 @@
     "./markdown": {
       "types": "./dist/markdown.d.ts",
       "default": "./dist/markdown.js"
+    },
+    "./freebuild": {
+      "types": "./dist/freebuild.d.ts",
+      "default": "./dist/freebuild.js"
     }
   },
   "scripts": {

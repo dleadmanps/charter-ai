@@ -30,7 +30,7 @@ export function slugify(title: string): string {
 
 /**
  * Next free id for a prefix, e.g. `REQ-004` after REQ-001..REQ-003.
- * Shared vaults pass a `suffix` (e.g. `REQ-004-k3f`) so two devices creating an
+ * Pass a `suffix` (e.g. `REQ-004-k3f`) so two writers creating an
  * item at the same moment never produce the same id.
  */
 export function nextId(prefix: string, existing: { data: { id: string } }[], suffix?: string): string {
@@ -42,7 +42,7 @@ export function nextId(prefix: string, existing: { data: { id: string } }[], suf
   return `${prefix}-${String(max + 1).padStart(3, "0")}${suffix ? `-${suffix}` : ""}`;
 }
 
-/** Short random id suffix for shared vaults. */
+/** Short random id suffix, so ids made at the same moment (two agents, or the app and an agent) never collide. */
 export function idSuffix(): string {
   return Math.random().toString(36).slice(2, 5).padEnd(3, "0");
 }
@@ -62,6 +62,8 @@ export function vaultTemplates(name: string): Record<string, string> {
       `# ${name}: Business Requirements\n\n## Business objective\n\n## Success metrics\n\n## Constraints\n`,
     ),
     "trace.jsonl": "",
+    // Work sessions and AI presence are this computer only (REQ-034-bpn).
+    ".gitignore": "# Local work sessions (this computer only)\n.sessions/\n",
   };
 }
 
@@ -71,9 +73,10 @@ export const CLAUDE_SECTION_HEADING = "## Charter scope gate";
 /** Charter's rules for AI assistants, added to a new project's CLAUDE.md. */
 export const CLAUDE_SECTION = `${CLAUDE_SECTION_HEADING}
 
-This project's scope (PRD, BRD, approved requirements) is kept by Charter in \`.charter/\`, on its own \`charter\` branch. The \`charter\` MCP server (see \`.mcp.json\`) reads it.
+This project's scope (PRD, BRD, approved requirements) is kept by Charter in \`.charter/\`. The \`charter\` MCP server (see \`.mcp.json\`) reads it.
 
-- Charter does not infer. Before any change to behaviour or appearance (even small styling tweaks), call \`charter_check_change\` with the approved requirement that states it and the exact sentence quoted. If no requirement states it, it's a change request: call \`charter_propose_change\`, show the user only its \`report\` table, and wait for the decision with its \`waitCommand\`.
+- Charter does not infer. Before any change to behaviour or appearance (even small styling tweaks), call \`charter_check_change\` with the approved requirement that states it and the exact sentence quoted. If no requirement states it, it's a change request: call \`charter_propose_change\` once per feature (a request with several features becomes several change requests), show the user only the \`report\` table, and wait for each decision with its \`waitCommand\`.
+- If \`charter_check_change\` answers \`free_build\`, the user has turned Free Build on: build it without a change request, then call \`charter_link_work\` with no requirement ids and the same \`feature\`.
 - In-scope work: call \`charter_start_work\` first, run its \`watchCommand\` in the background, and if requirements change mid-task, stop and show the user only the change table.
 - Never edit \`.charter/\` by hand to widen scope. The user approves scope in the Charter app.
 `;

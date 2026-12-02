@@ -1,6 +1,6 @@
 mod intake;
 mod setup;
-mod sync;
+mod git;
 
 use serde::Serialize;
 use std::fs;
@@ -53,7 +53,7 @@ fn open_vault(path: String) -> Result<VaultSnapshot, String> {
     return Err("NO_VAULT".into());
   }
   let mut files = Vec::new();
-  for rel in ["charter.yaml", "prd.md", "brd.md", "intake.yaml"] {
+  for rel in ["charter.yaml", "prd.md", "brd.md", "free-build.jsonl"] {
     read_text(&dir, rel, &mut files)?;
   }
   for folder in DOC_FOLDERS {
@@ -198,19 +198,15 @@ pub fn run() {
       open_terminal,
       write_vault_file,
       remove_vault_file,
-      intake::intake_status,
-      intake::intake_connect,
-      intake::intake_disconnect,
-      intake::intake_check,
       intake::classify_intake,
       setup::setup_project,
       setup::connect_ai,
       setup::ai_server,
-      setup::publish_vault,
-      sync::vault_info,
-      sync::sync_vault,
-      sync::share_vault,
-      sync::join_vault
+      git::vault_info,
+      git::convert_vault,
+      git::set_vault_storage,
+      git::vault_in_history,
+      git::remove_vault_history
     ])
     .setup(|app| {
       // Keep the bundled MCP server installed at its stable path (REQ-028-vtg). Best effort:

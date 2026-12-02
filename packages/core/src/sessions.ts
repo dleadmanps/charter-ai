@@ -12,8 +12,8 @@ const run = promisify(execFile);
 
 /**
  * Work sessions (REQ-021-9d3): while an agent works on a task, Charter remembers
- * a snapshot of the requirements involved, so changes made meanwhile (here or by
- * a teammate) can be reported and the developer asked whether to change direction.
+ * a snapshot of the requirements involved, so changes made meanwhile (in the app
+ * or by another agent) can be reported and the developer asked whether to change direction.
  * Sessions are local to this machine: `.charter/.sessions/` is git-ignored.
  */
 const SESSIONS_DIR = ".sessions";
@@ -119,7 +119,7 @@ export async function ensureIgnored(vaultDir: string) {
   const ignore = join(vaultDir, ".gitignore");
   const current = existsSync(ignore) ? await readFile(ignore, "utf8") : "";
   if (!current.split("\n").some((l) => l.trim() === `${SESSIONS_DIR}/`)) {
-    await writeFile(ignore, `${current}${current && !current.endsWith("\n") ? "\n" : ""}# Local work sessions (not shared)\n${SESSIONS_DIR}/\n`);
+    await writeFile(ignore, `${current}${current && !current.endsWith("\n") ? "\n" : ""}# Local work sessions (this computer only)\n${SESSIONS_DIR}/\n`);
   }
 }
 

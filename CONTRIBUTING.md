@@ -17,4 +17,4 @@ Opening a pull request means you agree to these terms. If you can't agree to the
 
 - Run `npm install`, then `npm test` before opening a pull request.
 - Keep changes focused, and describe what changed and why.
-- Charter is built under its own scope gate (see `CLAUDE.md` and `.charter/`): new behaviour needs an approved requirement or change request.
+- For a larger change or new behaviour, open an issue first to agree on the scope. `CLAUDE.md` describes the layout and conventions.

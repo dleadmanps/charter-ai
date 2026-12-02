@@ -14,23 +14,26 @@ import {
   IntakeView,
 } from "./Intake";
 import { Editor } from "./Editor";
+import { RequestView } from "./RequestView";
+import { ChangeGrid, openChanges } from "./ChangeGrid";
 import {
   approveChange,
+  approveAll,
+  requirementHistory,
+  type HistoryEntry,
+  startFreeBuild,
+  endFreeBuild,
   askQuestion,
   createItem,
   createTopic,
   aiServer,
-  intakeCheck,
-  intakeConnect,
-  intakeDisconnect,
-  intakeStatus,
   runClassify,
-  saveWatch,
-  type IntakeConnection,
   connectAi,
-  publishVault,
   setupProject,
-  joinVault,
+  setVaultStorage,
+  vaultInHistory,
+  removeVaultHistory,
+  type VaultStorage,
   NoVaultError,
   openVault,
   PRIORITIES,
@@ -39,10 +42,9 @@ import {
   removeDoc,
   REQUIREMENT_STATUSES,
   saveDoc,
-  shareVault,
-  syncVault,
   topicPath,
   topicsInOrder,
+  isStructured,
   topicsOf,
   type Doc,
   type DocKind,
@@ -52,26 +54,25 @@ import {
 
 const LAST_PROJECT = "charter.lastProject";
 
-type Tab = "prd" | "brd" | "requirement" | "intake" | "bugs";
+type Tab = "prd" | "brd" | "requirement" | "changes" | "intake" | "bugs";
 const TABS: { tab: Tab; label: string }[] = [
   { tab: "prd", label: "PRD" },
   { tab: "brd", label: "BRD" },
   { tab: "requirement", label: "Requirements" },
+  // Change requests have their own tab (REQ-039-upl).
+  { tab: "changes", label: "Change requests" },
   { tab: "intake", label: "Intake" },
   { tab: "bugs", label: "Bugs" },
 ];
-/** How often Intake checks Gmail while the app is open (REQ-029-f0w). */
-const INTAKE_INTERVAL_MS = 5 * 60 * 1000;
 const CLASSIFY_COMMAND = "charter.classifyCommand";
 
-/** Requirements, change requests, exclusions and topics all live on the Requirements tab (REQ-016-9hn). */
+/** Requirements, exclusions and topics live on the Requirements tab (REQ-016-9hn); change requests on their own (REQ-039-upl). */
 function tabOf(kind: DocKind): Tab {
+  if (kind === "change") return "changes";
   if (kind === "intake") return "intake";
   if (kind === "bug") return "bugs";
   return kind === "prd" || kind === "brd" ? kind : "requirement";
 }
-/** How often a shared vault pulls teammates' changes. */
-const SYNC_INTERVAL_MS = 7000;
 
 
 function storage(action: (s: Storage) => string | null | void) {
@@ -95,7 +96,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   // Bumped when a doc changes on disk, to remount the editor with the new text.
   const [generation, setGeneration] = useState(0);
-  // Documents with unsaved edits. Edits are only written, synced and seen by developers' agents on Save (REQ-022-kgr).
+  // Documents with unsaved edits. Edits are only written and seen by developers' agents on Save (REQ-022-kgr).
   const [dirty, setDirty] = useState<Set<string>>(new Set());
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
@@ -106,14 +107,11 @@ export function App() {
   vaultRef.current = vault;
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
-  const [sync, setSync] = useState<{ at?: Date; error?: string }>({});
   const [notice, setNotice] = useState<string[] | null>(null);
   // What the last project setup did (REQ-027-txx).
   // AI agents connected to this project on this computer (REQ-032-ml5)
   const [agents, setAgents] = useState<string[]>([]);
   // Intake (REQ-029-f0w)
-  const [intakeConn, setIntakeConn] = useState<IntakeConnection>({ connected: false });
-  const [checking, setChecking] = useState(false);
   const [classifying, setClassifying] = useState(false);
   const [classifyOutput, setClassifyOutput] = useState<string[]>([]);
   const [classifyCommand, setClassifyCommand] = useState(() => storage((s) => s.getItem(CLASSIFY_COMMAND)) ?? DEFAULT_CLASSIFY_COMMAND);
@@ -128,15 +126,15 @@ export function App() {
   const [tab, setTab] = useState<Tab>("prd");
   // Last entry opened in each list tab, so switching tabs returns to it.
   const lastInTab = useRef(new Map<Tab, string>());
-  const syncing = useRef(false);
 
   const load = useCallback(async (path: string, quiet = false) => {
-    // Opening a project wins over background reloads (focus, sync) of the previous one:
+    // Opening a project wins over background reloads (focus) of the previous one:
     // a reload that finishes after, or while, the user opens another project is dropped.
     const seq = quiet ? explicitLoads.current : ++explicitLoads.current;
     if (!quiet) opening.current += 1;
     try {
-      const fresh = await openVault(path);
+      // Only an explicit open converts an old 'charter' worktree vault (REQ-034-bpn).
+      const fresh = await openVault(path, { convert: !quiet });
       const stale =
         seq !== explicitLoads.current ||
         (quiet && (opening.current > 0 || (vaultRef.current !== null && vaultRef.current.project !== fresh.project)));
@@ -149,8 +147,9 @@ export function App() {
           : fresh;
       vaultRef.current = v;
       setVault(v);
-      // Background reloads (focus, sync) must not dismiss the Set up Charter screen (REQ-024-imh).
+      // Background reloads (focus) must not dismiss the Set up Charter screen (REQ-024-imh).
       if (!quiet) setMissing(null);
+      if (fresh.converted.length) setNotice(fresh.converted);
       setError(null);
       setSelected((s) => (s && (s === INTAKE_SETTINGS || v.docs.some((d) => d.rel === s)) ? s : (v.docs[0]?.rel ?? null)));
       storage((s) => s.setItem(LAST_PROJECT, v.project));
@@ -168,7 +167,7 @@ export function App() {
 
   // The app opens on the home screen, not the last project (REQ-031-ejf).
 
-  // Pick up change requests the AI assistant (or a teammate) wrote meanwhile.
+  // Pick up change requests the AI assistant wrote meanwhile.
   const reload = useCallback(async () => {
     const current = vaultRef.current;
     if (!current) return;
@@ -180,28 +179,6 @@ export function App() {
       setGeneration((g) => g + 1);
     }
   }, [load]);
-
-  const syncNow = useCallback(async () => {
-    const v = vaultRef.current;
-    if (!v?.shared || syncing.current) return;
-    syncing.current = true;
-    try {
-      const result = await syncVault(v);
-      setSync({ at: new Date() });
-      if (result.received) await reload();
-    } catch (err) {
-      setSync({ error: String(err) });
-    } finally {
-      syncing.current = false;
-    }
-  }, [reload]);
-
-  useEffect(() => {
-    if (!vault?.shared) return;
-    void syncNow();
-    const timer = setInterval(() => void syncNow(), SYNC_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [vault?.shared, vault?.dir, syncNow]);
 
   // Opening a document (from a tab, a banner or a link) moves to its tab.
   useEffect(() => {
@@ -249,7 +226,7 @@ export function App() {
    * Apply an edit. Change requests (topic picker) and explicit actions save at once;
    * everything else stays unsaved until Save (REQ-022-kgr).
    */
-  function update(rel: string, patch: { data?: Meta; body?: string }, saveNow = false) {
+  function update(rel: string, patch: { data?: Meta; body?: string }, saveNow = false, deferSave = false) {
     const v = vaultRef.current;
     if (!v) return;
     const docs = v.docs.map((d) =>
@@ -259,7 +236,8 @@ export function App() {
     vaultRef.current = next;
     setVault(next);
     const doc = docs.find((d) => d.rel === rel);
-    if (doc && (saveNow || doc.kind === "change")) {
+    // Answers to clarifying questions wait for Save, even on a change request (REQ-036-znu).
+    if (doc && (saveNow || (doc.kind === "change" && !deferSave))) {
       void writeDoc(next, doc);
     } else {
       setDirty((c) => new Set(c).add(rel));
@@ -275,8 +253,6 @@ export function App() {
         return n;
       });
       dirtyRef.current = new Set([...dirtyRef.current].filter((r) => r !== doc.rel));
-      // Saving is what developers' agents see: push straight away in a shared vault.
-      void syncNow();
     } catch (e) {
       setError(`Save failed: ${e}`);
     }
@@ -339,12 +315,12 @@ export function App() {
   });
 
   /** Create: set up everything, then open the new project and show what was done. */
-  async function createProject(project: string, name: string) {
+  async function createProject(project: string, name: string, storage: VaultStorage) {
     try {
       setError(null);
       // The AI connection uses the server bundled with the app (REQ-028-vtg); it needs Node.js.
       const server = await aiServer();
-      const result = await setupProject(project, name, server.nodeOk ? server.path : undefined);
+      const result = await setupProject(project, name, storage, server.nodeOk ? server.path : undefined);
       setMissing(null);
       await load(project);
       setGeneration((g) => g + 1);
@@ -368,10 +344,6 @@ export function App() {
     }
   }
 
-  useEffect(() => {
-    intakeStatus().then(setIntakeConn, () => undefined);
-  }, []);
-
   // Checked every 5 seconds.
   useEffect(() => {
     const dir = vault?.dir;
@@ -384,35 +356,6 @@ export function App() {
     const timer = setInterval(check, 5000);
     return () => clearInterval(timer);
   }, [vault?.dir]);
-
-  const checkIntake = useCallback(
-    async (quiet = false) => {
-      const v = vaultRef.current;
-      if (!v || !v.watch.length) return;
-      setChecking(true);
-      try {
-        const added = await intakeCheck(v);
-        if (added > 0) {
-          if (v.shared) await syncNow();
-          await load(v.project, true);
-        }
-      } catch (err) {
-        if (!quiet) setError(String(err));
-      } finally {
-        setChecking(false);
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [load, syncNow],
-  );
-
-  // Every 5 minutes while the app is open, plus once when the project opens.
-  useEffect(() => {
-    if (!intakeConn.connected || !vault?.watch.length) return;
-    void checkIntake(true);
-    const timer = setInterval(() => void checkIntake(true), INTAKE_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [intakeConn.connected, vault?.project, vault?.watch.length, checkIntake]);
 
   async function classify() {
     const v = vaultRef.current;
@@ -429,7 +372,6 @@ export function App() {
     } finally {
       stop();
       setClassifying(false);
-      if (v.shared) await syncNow();
       await load(v.project, true);
     }
   }
@@ -451,7 +393,6 @@ export function App() {
       [
         `Remove ${name}? Its file is deleted.`,
         inScope ? "It is approved, so this also takes it out of scope." : "",
-        v.shared ? "It is removed for your teammates too." : "",
       ]
         .filter(Boolean)
         .join(" "),
@@ -468,7 +409,6 @@ export function App() {
       await load(vault.project);
       if (select) setSelected(select);
       setGeneration((g) => g + 1);
-      void syncNow();
     } catch (err) {
       setError(String(err));
     }
@@ -481,7 +421,7 @@ export function App() {
         <h1>Charter</h1>
         <CreateVault
           project={missing}
-          onCreate={(name) => createProject(missing, name)}
+          onCreate={(name, storage) => createProject(missing, name, storage)}
           onCancel={() => {
             setMissing(null);
             setError(null);
@@ -499,18 +439,6 @@ export function App() {
         onOpen={() => void pickFolder()}
         onOpenProject={(project) => void load(project)}
         error={error}
-        join={
-          <JoinVault
-            onJoin={async (url, parent) => {
-              try {
-                const name = url.replace(/\/+$/, "").split("/").pop()?.replace(/\.git$/, "") || "project";
-                await load(await joinVault(url, `${parent.replace(/\/+$/, "")}/${name}`));
-              } catch (err) {
-                setError(String(err));
-              }
-            }}
-          />
-        }
       />
     );
   }
@@ -523,7 +451,7 @@ export function App() {
         <h1>Charter</h1>
         <CreateVault
           project={folder}
-          onCreate={(name) => createProject(folder, name)}
+          onCreate={(name, storage) => createProject(folder, name, storage)}
           onCancel={() => setMissing(null)}
         />
         {error && <p className="error">{error}</p>}
@@ -533,9 +461,22 @@ export function App() {
 
   const doc = vault.docs.find((d) => d.rel === selected && tabOf(d.kind) === tab && d.kind !== "topic") ?? null;
   const proposed = waiting.length;
+  const openCount = openChanges(vault).length;
   const intakeWaiting = vault.docs.filter((d) => d.kind === "intake" && d.data.status === "waiting").length;
   const bugsOpen = vault.docs.filter((d) => d.kind === "bug" && d.data.status !== "fixed").length;
-  const jump = (id: string) => void go(vault.docs.find((d) => d.data.id === id)?.rel ?? selected);
+  // Links open the item on its own tab: a change request on Change requests (REQ-039-upl, REQ-041-8se).
+  const jump = async (id: string) => {
+    const target = vault.docs.find((d) => d.data.id === id);
+    if (!target) return;
+    const t = tabOf(target.kind);
+    if (t !== tab) {
+      if (!(await confirmLeave())) return;
+      setTab(t);
+      setSelected(target.rel);
+      return;
+    }
+    await go(target.rel);
+  };
   const isList = tab === "requirement" || tab === "intake" || tab === "bugs";
 
   async function openTab(next: Tab) {
@@ -543,6 +484,11 @@ export function App() {
     setTab(next);
     const docs = vault!.docs.filter((d) => tabOf(d.kind) === next && d.kind !== "topic");
     const last = lastInTab.current.get(next);
+    if (next === "changes") {
+      // The grid first; a card opens one request (REQ-039-upl).
+      setSelected(null);
+      return;
+    }
     if (next === "intake") {
       // The settings panel until an email is picked; also when there's nothing waiting.
       const pick = docs.find((d) => d.rel === last && d.data.status === "waiting") ?? docs.find((d) => d.data.status === "waiting");
@@ -571,13 +517,19 @@ export function App() {
               onClick={() => void openTab(t.tab)}
             >
               {t.label}
-              {t.tab === "requirement" && proposed > 0 && <span className="count">{proposed}</span>}
+              {t.tab === "changes" && openCount > 0 && <span className="count">{openCount}</span>}
               {t.tab === "intake" && intakeWaiting > 0 && <span className="count">{intakeWaiting}</span>}
               {t.tab === "bugs" && bugsOpen > 0 && <span className="count">{bugsOpen}</span>}
             </button>
           ))}
         </nav>
         <div className="actions">
+          {vault.freeBuild.on && (
+            // Always visible, so Free Build isn't left on by accident (REQ-040-epe).
+            <button type="button" className="free-build-marker small" title="Free Build is on: agents build without change requests" onClick={() => void openTab("changes")}>
+              Free Build on
+            </button>
+          )}
           {agents.length === 0 ? (
             // Opens a terminal in the project folder (REQ-033-jxy).
             <button
@@ -599,53 +551,17 @@ export function App() {
               {agents.length === 1 ? "AI connected" : `${agents.length} AI agents connected`}
             </span>
           )}
-          <span className={`sync small ${sync.error ? "error" : "muted"}`} title={sync.error ?? vault.project}>
-            {vault.shared
-              ? sync.error
-                ? "Sync failed"
-                : `${vault.identity}${sync.at ? ` · synced ${sync.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
-              : "Local only"}
-          </span>
+          <StorageMenu
+            vault={vault}
+            onChanged={() => void reload()}
+            onError={(e) => void message(e, { title: "Charter vault", kind: "warning" })}
+          />
           <button type="button" onClick={() => void pickFolder()}>
             Open…
           </button>
-          <button type="button" onClick={() => void (vault.shared ? syncNow() : reload())}>
-            {vault.shared ? "Sync" : "Reload"}
+          <button type="button" onClick={() => void reload()}>
+            Reload
           </button>
-          {vault.shared && !vault.published && (
-            <button
-              type="button"
-              title="Push this project's 'charter' branch so teammates can join"
-              onClick={async () => {
-                try {
-                  setNotice(null);
-                  const done = await publishVault(vault);
-                  await load(vault.project, true);
-                  setSetupSummary({ project: vault.project, steps: [done], aiConnected: true });
-                } catch (err) {
-                  setError(String(err));
-                }
-              }}
-            >
-              Share…
-            </button>
-          )}
-          {!vault.shared && vault.canShare && (
-            <button
-              type="button"
-              title="Move the vault to its own git branch so teammates can join"
-              onClick={async () => {
-                const ok = await ask(
-                  "Charter will move .charter/ onto its own 'charter' branch, stop tracking it on your code branch " +
-                    "(staged, not committed), and push the branch to origin. Your code and uncommitted work are not touched.",
-                  { title: "Share this vault with your team?", kind: "info", okLabel: "Share", cancelLabel: "Cancel" },
-                );
-                if (ok) await run(async () => setNotice(await shareVault(vault)));
-              }}
-            >
-              Share…
-            </button>
-          )}
         </div>
       </header>
 
@@ -657,10 +573,7 @@ export function App() {
                 vault={vault}
                 selected={selected}
                 onSelect={(rel) => void go(rel)}
-                connected={intakeConn.connected}
-                checking={checking}
                 classifying={classifying}
-                onCheck={() => void checkIntake()}
                 onClassify={() => void classify()}
               />
             )}
@@ -695,7 +608,7 @@ export function App() {
         <main className="editor">
           {notice && (
             <div className="banner" onClick={() => setNotice(null)}>
-              <strong>Vault shared.</strong> Teammates can join with this repo's URL.
+              <strong>Vault moved into your code branch.</strong> Commit .charter/ with your code.
               {notice.map((n) => (
                 <div key={n} className="small">
                   {n}
@@ -728,8 +641,8 @@ export function App() {
               </button>
             </div>
           )}
-          {proposed > 0 && doc?.kind !== "change" && (
-            <button type="button" className="banner attention" onClick={() => void go(waiting[0].rel)}>
+          {proposed > 0 && tab !== "changes" && (
+            <button type="button" className="banner attention" onClick={() => void openTab("changes")}>
               {proposed === 1 ? "1 change request needs" : `${proposed} change requests need`} your approval:{" "}
               <strong>{label(waiting[0])}</strong>
             </button>
@@ -739,23 +652,44 @@ export function App() {
               {error}
             </p>
           )}
-          {tab === "intake" && (!doc || selected === INTAKE_SETTINGS) ? (
-            <IntakeSettings
+          {tab === "changes" && !doc ? (
+            <ChangeGrid
               vault={vault}
-              connection={intakeConn}
-              onConnect={async (email, password) => {
-                try {
-                  setError(null);
-                  setIntakeConn(await intakeConnect(email, password));
-                } catch (err) {
-                  setError(String(err));
+              topicLabel={(id) => {
+                const tp = topicsOf(vault).find((x) => x.data.id === id);
+                return tp ? topicPath(vault, tp) : id;
+              }}
+              onOpen={(rel) => void go(rel)}
+              onApproveAll={async (list) => {
+                const ok = await ask(
+                  `Approve ${list.length} change ${list.length === 1 ? "request" : "requests"}? Each becomes an approved requirement.\n\n` +
+                    list.map((d) => `${d.data.id}  ${label(d)}`).join("\n"),
+                  { title: "Approve all", kind: "info", okLabel: "Approve all", cancelLabel: "Cancel" },
+                );
+                if (ok) await run(async () => void (await approveAll(vault, list)));
+              }}
+              onToggleFreeBuild={async () => {
+                if (!vault.freeBuild.on) {
+                  const ok = await ask(
+                    "Turn on Free Build? Agents build without change requests, and Charter records each change. " +
+                      "Exclusions still apply. When you turn it off, the recorded changes become change requests so the requirements catch up.",
+                    { title: "Free Build", kind: "info", okLabel: "Turn on", cancelLabel: "Cancel" },
+                  );
+                  if (ok) await run(() => startFreeBuild(vault));
+                  return;
                 }
+                const n = vault.freeBuild.recorded;
+                const ok = await ask(
+                  n
+                    ? `Turn off Free Build? The ${n} recorded ${n === 1 ? "change becomes a change request" : "changes become change requests, one per feature"}, marked Built in Free Build, for you to approve or reject.`
+                    : "Turn off Free Build? No changes were recorded.",
+                  { title: "Free Build", kind: "info", okLabel: "Turn off", cancelLabel: "Cancel" },
+                );
+                if (ok) await run(async () => void (await endFreeBuild(vault)));
               }}
-              onDisconnect={async () => {
-                await intakeDisconnect();
-                setIntakeConn({ connected: false });
-              }}
-              onSaveWatch={(watch) => run(() => saveWatch(vault, watch))}
+            />
+          ) : tab === "intake" && (!doc || selected === INTAKE_SETTINGS) ? (
+            <IntakeSettings
               command={classifyCommand}
               onCommand={(c) => {
                 setClassifyCommand(c);
@@ -779,8 +713,14 @@ export function App() {
             </>
           ) : doc ? (
             <>
+              {tab === "changes" && (
+                <button type="button" className="back" onClick={() => void go(null)}>
+                  ← All change requests
+                </button>
+              )}
               <Header
-                key={doc.rel}
+                key={`header:${doc.rel}`}
+                vault={vault}
                 doc={doc}
                 topics={topicsInOrder(vault).map((tp) => ({ id: String(tp.data.id), label: topicPath(vault, tp) }))}
                 topicLabel={(id) => {
@@ -799,11 +739,23 @@ export function App() {
                 onApprove={() => run(async () => (await approveChange(vault, doc)).rel)}
                 onReject={() => run(() => rejectChange(vault, doc))}
                 onAsk={(question) => run(() => askQuestion(vault, doc, question))}
-                onJump={(id) => void go(vault.docs.find((d) => d.data.id === id)?.rel ?? selected)}
+                onJump={(id) => void jump(id)}
                 dirty={dirty.has(doc.rel)}
                 onSave={() => void save(doc.rel)}
               />
-              <Editor key={`${doc.rel}:${generation}`} value={doc.body} onChange={(body) => update(doc.rel, { body })} />
+              {(doc.kind === "change" || doc.kind === "requirement") && isStructured(doc) ? (
+                <RequestView
+                  key={`view:${doc.rel}`}
+                  doc={doc}
+                  // Undecided change requests (REQ-036-znu), and requirements, where an answer is a note (REQ-037-faj).
+                  canAnswer={doc.kind === "requirement" || doc.data.status === "proposed" || doc.data.status === "needs_info"}
+                  identity={vault.identity}
+                  onAnswers={(clarifying_questions) => update(doc.rel, { data: { clarifying_questions } }, false, true)}
+                  fullText={<Editor key={`${doc.rel}:${generation}`} value={doc.body} onChange={(body) => update(doc.rel, { body })} />}
+                />
+              ) : (
+                <Editor key={`${doc.rel}:${generation}`} value={doc.body} onChange={(body) => update(doc.rel, { body })} />
+              )}
             </>
           ) : (
             <p className="muted">{isList ? "Select an entry from the list." : "This document doesn't exist yet."}</p>
@@ -862,6 +814,56 @@ export function App() {
   );
 }
 
+/** History of the open requirement only (REQ-041-8se); keyed by the requirement, so nothing carries over. */
+function History(props: { vault: Vault; doc: Doc; onJump: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const { earlier, later } = requirementHistory(props.vault, props.doc);
+  const total = earlier.length + later.length;
+  const list = (title: string, items: HistoryEntry[]) =>
+    items.length > 0 && (
+      <div className="history-group">
+        <div className="small muted">{title}</div>
+        <ul>
+          {items.map((e) => (
+            <li key={e.req.rel}>
+              <button type="button" className="link" onClick={() => props.onJump(String(e.req.data.id))}>
+                {String(e.req.data.id)}
+              </button>{" "}
+              {label(e.req)} <span className={`status ${String(e.req.data.status)}`}>{String(e.req.data.status ?? "draft")}</span>
+              <span className="small muted">
+                {e.date ? ` ${e.date.slice(0, 10)}` : ""}
+                {e.source && (
+                  <>
+                    {" · "}
+                    <button type="button" className="link" onClick={() => props.onJump(String(e.source!.data.id))}>
+                      from {String(e.source.data.id)}
+                    </button>
+                  </>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  return (
+    <div className="history">
+      <button type="button" className="group-title" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        {open ? "▾" : "▸"} History <span className="small muted">{total}</span>
+      </button>
+      {open &&
+        (total === 0 ? (
+          <p className="small muted">No changes to this requirement</p>
+        ) : (
+          <>
+            {list("Later changes", later)}
+            {list("Earlier", earlier)}
+          </>
+        ))}
+    </div>
+  );
+}
+
 function Header(props: {
   doc: Doc;
   topics: { id: string; label: string }[];
@@ -874,6 +876,7 @@ function Header(props: {
   onJump: (id: string) => void;
   dirty: boolean;
   onSave: () => void;
+  vault?: Vault;
 }) {
   const { doc } = props;
   const [asking, setAsking] = useState(false);
@@ -896,7 +899,7 @@ function Header(props: {
           readOnly={doc.kind === "change"}
           onChange={(e) => props.onChange({ title: e.target.value })}
         />
-        {doc.kind !== "change" && <SaveBar dirty={props.dirty} onSave={props.onSave} />}
+        {(doc.kind !== "change" || props.dirty) && <SaveBar dirty={props.dirty} onSave={props.onSave} />}
       </div>
       {doc.kind === "requirement" && (
         <div className="row meta">
@@ -945,6 +948,7 @@ function Header(props: {
           {Number(doc.data.revision) > 1 ? ` · revision ${doc.data.revision}` : ""}
         </p>
       )}
+      {doc.kind === "requirement" && props.vault && <History key={doc.rel} vault={props.vault} doc={doc} onJump={props.onJump} />}
       {doc.kind === "change" && (
         <div className="row meta">
           <span className={`status ${doc.data.status}`}>{statusLabel(doc.data.status)}</span>
@@ -1054,8 +1058,116 @@ function statusLabel(status: unknown) {
   return status === "needs_info" ? "needs info" : String(status ?? "");
 }
 
-function CreateVault(props: { project: string; onCreate: (name: string) => void; onCancel: () => void }) {
+/** Push with the code or Keep local (REQ-042-3ly). New projects default to Keep local. */
+function StorageChoice(props: { value: VaultStorage; onChange: (s: VaultStorage) => void }) {
+  return (
+    <fieldset className="storage-choice">
+      <legend>Charter information (requirements, change requests, emails)</legend>
+      <label className="row">
+        <input type="radio" name="storage" checked={props.value === "local"} onChange={() => props.onChange("local")} />
+        <span>
+          <strong>Keep local</strong>
+          <span className="small muted"> Only on this computer: .charter/ is git-ignored and never reaches the repo.</span>
+        </span>
+      </label>
+      <label className="row">
+        <input type="radio" name="storage" checked={props.value === "repo"} onChange={() => props.onChange("repo")} />
+        <span>
+          <strong>Push with the code</strong>
+          <span className="small muted"> .charter/ is committed to the repo, so anyone who clones it gets it.</span>
+        </span>
+      </label>
+    </fieldset>
+  );
+}
+
+/** Header button showing where the vault goes, to change it later or remove it from history (REQ-042-3ly). */
+function StorageMenu(props: { vault: Vault; onChanged: () => void; onError: (e: string) => void }) {
+  const { vault } = props;
+  const [open, setOpen] = useState(false);
+  const [inHistory, setInHistory] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [steps, setSteps] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (open) void vaultInHistory(vault.project).then(setInHistory, () => setInHistory(false));
+  }, [open, vault.project, vault.storage]);
+
+  async function run(fn: () => Promise<string[]>) {
+    setBusy(true);
+    try {
+      setSteps(await fn());
+      props.onChanged();
+    } catch (e) {
+      props.onError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function choose(storage: VaultStorage) {
+    if (storage === vault.storage) return;
+    const ok = await ask(
+      storage === "local"
+        ? ".charter/ will be added to .gitignore and no longer tracked. Its files stay on this computer. Commit the change with your code."
+        : ".charter/ will be removed from .gitignore and staged to commit with your code. Anyone with access to the repo will see your requirements, change requests and emails.",
+      { title: storage === "local" ? "Keep local?" : "Push with the code?", kind: "warning" },
+    );
+    if (ok) await run(() => setVaultStorage(vault, storage));
+  }
+
+  async function removeHistory() {
+    const ok = await ask(
+      "This rewrites every commit on this repository's branches and tags to remove .charter/. Its files stay on this computer. Commit or stash your other changes first. Charter never pushes: update your remote yourself afterwards (git push --force-with-lease --all).",
+      { title: "Remove .charter/ from git history?", kind: "warning", okLabel: "Remove from history" },
+    );
+    if (ok) await run(() => removeVaultHistory(vault.project));
+  }
+
+  return (
+    <span className="storage-menu">
+      <button type="button" className="small" title="Where Charter information is kept" onClick={() => setOpen((o) => !o)}>
+        {vault.storage === "local" ? "Kept local" : "Pushed with code"}
+      </button>
+      {open && (
+        <div className="storage-popover">
+          <StorageChoice value={vault.storage} onChange={(s) => void choose(s)} />
+          {vault.storage === "local" && inHistory && (
+            <div className="row">
+              <span className="small unsaved">Older commits still contain .charter/.</span>
+              <button type="button" className="small" disabled={busy} onClick={() => void removeHistory()}>
+                Remove from git history
+              </button>
+            </div>
+          )}
+          {steps.length > 0 && (
+            <ul>
+              {steps.map((st) => (
+                <li key={st} className="small">
+                  {st}
+                </li>
+              ))}
+            </ul>
+          )}
+          <button
+            type="button"
+            className="small"
+            onClick={() => {
+              setOpen(false);
+              setSteps([]);
+            }}
+          >
+            Close
+          </button>
+        </div>
+      )}
+    </span>
+  );
+}
+
+function CreateVault(props: { project: string; onCreate: (name: string, storage: VaultStorage) => void; onCancel: () => void }) {
   const [name, setName] = useState(props.project.split("/").filter(Boolean).pop() ?? "My project");
+  const [storage, setStorage] = useState<VaultStorage>("local");
   return (
     <div className="create">
       <h2>Set up Charter</h2>
@@ -1066,52 +1178,12 @@ function CreateVault(props: { project: string; onCreate: (name: string) => void;
         Project name
         <input value={name} onChange={(e) => setName(e.target.value)} />
       </label>
+      <StorageChoice value={storage} onChange={setStorage} />
       <div className="row">
-        <button className="primary" type="button" disabled={!name.trim()} onClick={() => props.onCreate(name.trim())}>
+        <button className="primary" type="button" disabled={!name.trim()} onClick={() => props.onCreate(name.trim(), storage)}>
           Create
         </button>
         <button type="button" onClick={props.onCancel}>
-          Cancel
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function JoinVault(props: { onJoin: (url: string, parent: string) => void }) {
-  const [openForm, setOpenForm] = useState(false);
-  const [url, setUrl] = useState("");
-  if (!openForm) {
-    return (
-      <button type="button" onClick={() => setOpenForm(true)}>
-        Join a shared project
-      </button>
-    );
-  }
-  return (
-    <div className="create">
-      <label>
-        Repository URL
-        <input
-          value={url}
-          placeholder="https://github.com/team/project.git"
-          onChange={(e) => setUrl(e.target.value)}
-        />
-      </label>
-      <p className="muted small">Only the project's Charter vault is downloaded, not its code.</p>
-      <div className="row">
-        <button
-          className="primary"
-          type="button"
-          disabled={!url.trim()}
-          onClick={async () => {
-            const parent = await open({ directory: true, title: "Choose where to put the project" });
-            if (typeof parent === "string") props.onJoin(url.trim(), parent);
-          }}
-        >
-          Choose folder and join
-        </button>
-        <button type="button" onClick={() => setOpenForm(false)}>
           Cancel
         </button>
       </div>
@@ -1218,7 +1290,7 @@ function RequirementList(props: {
   onRename: (rel: string, title: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  // Groups the user has toggled away from their default. Only Change requests starts expanded (REQ-017-jok).
+  // Groups the user has opened; all start collapsed (REQ-017-jok). Change requests have their own tab (REQ-039-upl).
   const [toggled, setToggled] = useState<Set<string>>(new Set());
   const topics = topicsOf(props.vault);
   const requirements = props.vault.docs.filter((d) => d.kind === "requirement");
@@ -1226,13 +1298,6 @@ function RequirementList(props: {
   const q = query.trim().toLowerCase();
   const matches = (d: Doc) => !q || `${d.data.id ?? ""} ${label(d)}`.toLowerCase().includes(q);
 
-  const isOpen = (d: Doc) => d.data.status === "proposed" || d.data.status === "needs_info";
-  // Open change requests first, decided ones after; newest id first within each.
-  // Approved requests leave the list; their audit trail lives on the requirement (REQ-018-uiy).
-  const changes = props.vault.docs
-    .filter((d) => d.kind === "change" && d.data.status !== "approved")
-    .sort((a, b) => Number(isOpen(b)) - Number(isOpen(a)) || String(b.data.id).localeCompare(String(a.data.id)));
-  const waitingCount = changes.filter(isOpen).length;
 
   type Group = {
     key: string;
@@ -1254,8 +1319,6 @@ function RequirementList(props: {
     children: t.data.parent ? undefined : topics.filter((s) => s.data.parent === t.data.id).map(topicGroup),
   });
   const groups: Group[] = [
-    // Change requests are always first.
-    { key: "__changes", topic: null, title: "Change requests", note: waitingCount ? `${waitingCount} waiting` : undefined, all: changes, always: true },
     ...topics.filter((t) => !t.data.parent).map(topicGroup),
     {
       key: "__unfiled",
@@ -1297,9 +1360,9 @@ function RequirementList(props: {
 
   const renderGroup = (g: Shown, depth: number) => {
     const renamingChild = g.kids.some((k) => k.topic && k.topic.rel === props.renaming);
-    const open = q !== "" || renamingChild || (g.key === "__changes") !== toggled.has(g.key);
+    const open = q !== "" || renamingChild || toggled.has(g.key);
     return (
-      <div key={g.key} className={`topic depth-${depth} ${g.key === "__changes" ? "changes-group" : ""}`}>
+      <div key={g.key} className={`topic depth-${depth}`}>
         {g.topic && props.renaming === g.topic.rel ? (
           <input
             className="topic-rename"
