@@ -234,7 +234,7 @@ pub fn remove_vault_history(project: String) -> Result<Vec<String>, String> {
   let _ = git(&project, &["reset", "-q", "--", VAULT_DIR]);
   let _ = git(&project, &["checkout", "HEAD", "--", VAULT_DIR]);
   let filter = format!("git rm -r -q --cached --ignore-unmatch -- {VAULT_DIR}");
-  let rewritten = git(&project, &["filter-branch", "--force", "--index-filter", &filter, "--prune-empty", "--", "--branches", "--tags"]);
+  let rewritten = git(&project, &["filter-branch", "--force", "--index-filter", &filter, "--prune-empty", "--tag-name-filter", "cat", "--", "--branches", "--tags"]);
   if backup.is_dir() {
     let _ = fs::remove_dir_all(&vault);
     copy_dir(&backup, &vault, Path::new(""))?;
@@ -315,6 +315,7 @@ mod tests {
     fs::write(dev.join(".charter/prd.md"), "# Secret").unwrap();
     sh(&dev, &["add", "-A"]);
     sh(&dev, &["commit", "-qm", "init"]);
+    sh(&dev, &["tag", "-a", "v1", "-m", "release"]);
     let p = dev.to_string_lossy().into_owned();
 
     assert_eq!(apply_storage(&dev, "local").unwrap().len(), 2);
@@ -327,6 +328,7 @@ mod tests {
     assert!(vault_in_history(p.clone()));
     assert_eq!(remove_vault_history(p.clone()).unwrap().len(), 1);
     assert!(!vault_in_history(p.clone()));
+    assert!(git(&dev, &["ls-tree", "-r", "--name-only", "v1"]).unwrap().split('\n').all(|f| !f.starts_with(".charter/")));
     assert_eq!(fs::read_to_string(dev.join(".charter/prd.md")).unwrap(), "# Newer");
     assert_eq!(git(&dev, &["status", "--porcelain"]).unwrap(), "");
 

@@ -207,6 +207,9 @@ export async function removeVaultFromHistory(projectDir: string): Promise<string
       "--index-filter",
       `git rm -r -q --cached --ignore-unmatch -- ${VAULT_DIR}`,
       "--prune-empty",
+      // Without it, annotated tags keep pointing at the old commits.
+      "--tag-name-filter",
+      "cat",
       "--",
       "--branches",
       "--tags",

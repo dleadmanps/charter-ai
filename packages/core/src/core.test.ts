@@ -522,6 +522,7 @@ test("storage: removing the vault from history rewrites every commit and keeps t
     gitOut(project, "add", "-A");
     gitOut(project, "commit", "-qm", "code and plan");
     gitOut(project, "tag", "v1");
+    gitOut(project, "tag", "-a", "v2", "-m", "release");
     await setVaultStorage(project, "local");
 
     // The staged .gitignore change must be committed first.
@@ -535,6 +536,7 @@ test("storage: removing the vault from history rewrites every commit and keeps t
     assert.equal(gitOut(project, "log", "--all", "--format=%H", "--", ".charter"), "");
     assert.equal(gitOut(project, "for-each-ref", "refs/original/"), "");
     assert.equal(gitOut(project, "show", "v1:app.js"), "1");
+    assert.equal(gitOut(project, "log", "--branches", "--tags", "--format=%H", "--", ".charter"), "", "annotated tags too");
     assert.equal(await readFile(join(project, ".charter", "prd.md"), "utf8"), "# Newer plan, never committed\n");
     assert.equal(gitOut(project, "status", "--porcelain"), "");
     assert.deepEqual(await removeVaultFromHistory(project), []);
