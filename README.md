@@ -187,18 +187,11 @@ apps/desktop    Tauri + React desktop app
 
 Copyright © 2026 dleadmanps.
 
-Charter is free for **non-commercial** use under the [Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License](LICENSE) (CC BY-NC-SA 4.0). You may:
+Charter is free and open source under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-only). You may use it for any purpose, including commercially, study and modify it, and share it, as is or modified. If you distribute Charter or a program built on it, you must release that program's source under the GPLv3 too, and keep the copyright and license notices.
 
-- use it and modify it;
-- share it, as is or modified, **free of charge**, with credit to the author, under this same license.
-
-You may not sell it, or use it primarily for commercial advantage, whether modified or not.
-
-**Commercial use:** commercial licenses are available from the author. Open an issue on this repository to ask.
+**Commercial licenses:** to build Charter into a product without releasing your source under the GPLv3, commercial licenses are available from the author. Open an issue on this repository to ask.
 
 **Donations:** if Charter is useful to you, donations are welcome: _link coming soon_.
-
-Charter is source-available, not "open source" by the OSI definition, because commercial use is not allowed.
 
 ## Contributing
 
