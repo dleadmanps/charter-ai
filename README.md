@@ -1,8 +1,45 @@
-# Charter
+# Charter AI
 
 **A local-first PRD/BRD vault with an MCP layer that keeps AI-built software inside its approved scope.**
 
 When you build software with an AI assistant, scope grows one prompt at a time. Charter keeps the agreed scope next to your code and puts it in the assistant's path. The assistant checks each new feature against the approved requirements before building it. Anything outside them becomes a change request that you approve or reject.
+
+**[Download the latest release](https://github.com/dleadmanps/charter-ai/releases/latest)** for Windows or Linux. It's free and open source.
+
+## Get started
+
+1. **Install the desktop app.** Download an installer from the [Releases page](https://github.com/dleadmanps/charter-ai/releases/latest) and install it (see [Install](#install)). You'll also need [git](https://git-scm.com/downloads) and [Node.js 22+](https://nodejs.org/), which runs the MCP server.
+2. **Create a project.** Open Charter AI, click **New project** (or **Open project** on a folder that already has code), and click **Create**. Charter sets up the vault in `.charter/` and connects AI agents to the project (see [Connect your AI agent](#connect-your-ai-agent)).
+3. **Write your scope.** Fill in the PRD and BRD, and add and approve requirements in the app.
+4. **Start your AI agent in the project folder.** It checks every change against your approved requirements and files a change request for anything new. Approve or reject requests in the app.
+
+## Connect your AI agent
+
+Charter talks to AI coding agents through an MCP server that ships inside the desktop app. It needs Node.js 22+.
+
+**Claude Code (automatic).** When the app creates or opens a project, it writes `.mcp.json` in the project folder (keeping any other servers there) and adds Charter's rules to `CLAUDE.md`. Start Claude Code in that folder and it's connected:
+
+```bash
+cd ~/Projects/my-app
+claude
+```
+
+Approve the `charter` server when Claude Code asks. The dot at the right of the app's header turns to **AI connected** once an agent is using the project. If Node.js wasn't installed when the project was created, install it and click **Set up AI connection** in the app.
+
+**Other MCP clients** (Cursor, Windsurf, VS Code, Claude Desktop and others). Add a stdio server that runs the bundled server with Node, pointing `--vault` at your project:
+
+```json
+{
+  "mcpServers": {
+    "charter": {
+      "command": "node",
+      "args": ["<app data>/mcp/charter-mcp.js", "mcp", "--vault", "/path/to/my-app"]
+    }
+  }
+}
+```
+
+`<app data>` is `~/.local/share/dev.charter.app` on Linux and `%APPDATA%\dev.charter.app` on Windows. The app puts the server there the first time it runs. Then give the agent Charter's rules: copy the Charter section of the `CLAUDE.md` that setup wrote into your client's rules file (for example `.cursor/rules` or `AGENTS.md`). The server also sends the rules to the agent when it connects.
 
 ## How it works
 
@@ -127,7 +164,7 @@ Projects set up by older versions kept the vault on its own `charter` branch, ch
 
 Charter runs on **Linux and Windows** (Windows 10 and 11, x64): the desktop app, the MCP server and the `charter` CLI. macOS isn't supported.
 
-`npm run package` builds the desktop app's installers for the machine it runs on into `dist/installers/`:
+Download the installer for your system from the **[Releases page](https://github.com/dleadmanps/charter-ai/releases/latest)**:
 
 | Platform | Installer | Install | Remove |
 |---|---|---|---|
@@ -137,11 +174,13 @@ Charter runs on **Linux and Windows** (Windows 10 and 11, x64): the desktop app,
 | Fedora | `Charter-<version>-1.x86_64.rpm` | `sudo dnf install <file>` | `sudo dnf remove charter` |
 | Windows | `Charter-<version>-setup.exe` | run it (installs for the current user, adds Charter to the Start menu) | *Settings › Apps* |
 
-`npm run package -- arch deb` builds only some of the Linux ones. The Arch package needs Arch (`makepkg`); the Windows installer is built on Windows. Pushing a version tag (`git tag v0.1.0 && git push --tags`) builds all of them on GitHub Actions and attaches them to a draft release. The version comes from `apps/desktop/src-tauri/tauri.conf.json`.
+The installers contain the desktop app and a bundled copy of the MCP server and CLI, which run with Node.js 22+. Project setup needs git ([Git for Windows](https://git-scm.com/download/win) on Windows). The commands Charter gives agents (`waitCommand`, `watchCommand`) are quoted for PowerShell on Windows.
 
-The installers contain the desktop app and a bundled copy of the MCP server and CLI, which run with Node.js 22+.
+Windows may show a SmartScreen warning because the installer isn't code-signed: click **More info**, then **Run anyway**.
 
-Project setup needs git ([Git for Windows](https://git-scm.com/download/win) on Windows). The commands Charter gives agents (`waitCommand`, `watchCommand`) are quoted for PowerShell on Windows.
+### Build the installers yourself
+
+`npm run package` builds the desktop app's installers for the machine it runs on into `dist/installers/`. `npm run package -- arch deb` builds only some of the Linux ones. The Arch package needs Arch (`makepkg`); the Windows installer is built on Windows. Pushing a version tag (`git tag v0.1.0 && git push --tags`) builds all of them on GitHub Actions and attaches them to a draft release. The version comes from `apps/desktop/src-tauri/tauri.conf.json`.
 
 ## Development
 
@@ -173,7 +212,7 @@ It never creates branches and never pushes.
 
 Git needs a name and email first (`git config --global user.name …` / `user.email …`); without them setup stops before creating anything. The app carries its own copy of the MCP server (bundled into every installer) and keeps it at a stable path in its data folder (`~/.local/share/dev.charter.app/mcp/charter-mcp.js`, or `%APPDATA%\dev.charter.app\mcp\charter-mcp.js` on Windows), so `.mcp.json` points there and nothing has to be located. It needs Node.js 22+; without it the project is still created, and **Set up AI connection** adds the connection once Node.js is installed. `charter init` points at its own location.
 
-This repo uses Charter on itself: see [`.charter/`](.charter) and [`.mcp.json`](.mcp.json).
+Charter AI is built under its own scope gate. Its maintainer's vault is kept local (Keep local), so it isn't in this repo; [`.mcp.json`](.mcp.json) shows the connection used while developing.
 
 ## Layout
 
