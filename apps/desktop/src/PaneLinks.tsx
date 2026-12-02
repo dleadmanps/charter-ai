@@ -7,7 +7,7 @@ export const X_URL = "https://x.com/devon_leadman";
 export const DONATE_URL = "https://buy.stripe.com/6oUcN5dLo29p8WF3PRa7C01";
 
 /** Opens in the system's default browser, not inside the app. */
-function openLink(url: string) {
+export function openLink(url: string) {
   void invoke("open_link", { url }).catch((e) => message(String(e), { title: "Could not open the link", kind: "warning" }));
 }
 
